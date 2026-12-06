@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Vortex Setup
+GenericName=Setup and customization
+Comment=Customize the look of VortexOS, add Windows/Android/Linux app support and Office
+Exec=vortex-setup
+Icon=vortexos-logo
+Categories=Settings;System;
+Keywords=theme;dock;glass;wine;android;waydroid;office;install;

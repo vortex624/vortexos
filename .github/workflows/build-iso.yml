@@ -1,0 +1,39 @@
+name: Build VortexOS ISO
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Free disk space (the build needs ~15 GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost /usr/share/swift
+          sudo docker image prune --all --force
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Build ISO in an Arch Linux container
+        run: |
+          sudo docker run --rm --privileged \
+            -v "$GITHUB_WORKSPACE":/vortexos \
+            -e WORK=/tmp/vortex-work -e OUT=/vortexos/out \
+            archlinux:latest \
+            bash -c 'pacman -Syu --noconfirm --needed archiso && bash /vortexos/build.sh'
+          ls -lh out/
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: vortexos-iso
+          path: |
+            out/*.iso
+            out/*.sha256
+          compression-level: 0
+          retention-days: 14

@@ -1,0 +1,13 @@
+[Unit]
+Description=VortexOS live session user
+Before=display-manager.service
+After=systemd-user-sessions.service
+ConditionKernelCommandLine=archisobasedir
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vortex-live-setup
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

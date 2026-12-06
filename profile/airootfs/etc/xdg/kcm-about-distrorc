@@ -1,0 +1,5 @@
+[General]
+Name=VortexOS
+LogoPath=/usr/share/icons/hicolor/scalable/apps/vortexos-logo.svg
+Website=https://github.com/
+Variant=Glass Edition

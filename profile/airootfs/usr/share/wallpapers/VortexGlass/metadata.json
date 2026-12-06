@@ -1,0 +1,8 @@
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "VortexOS" }],
+        "Id": "VortexGlass",
+        "License": "CC-BY-SA-4.0",
+        "Name": "Vortex Glass"
+    }
+}

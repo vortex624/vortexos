@@ -1,0 +1,56 @@
+# VortexOS packages (appended to archiso releng's list).
+# Every package here must exist in the official repos or the build fails.
+
+# Kernel with Android binder support (Waydroid)
+linux-zen
+
+# Desktop: KDE Plasma 6 on Wayland
+plasma-meta
+sddm
+xdg-desktop-portal-kde
+xdg-desktop-portal-gtk
+konsole
+dolphin
+kate
+ark
+gwenview
+okular
+spectacle
+partitionmanager
+firefox
+
+# Graphics
+mesa
+vulkan-icd-loader
+
+# Networking, sound, bluetooth
+networkmanager
+bluez
+bluez-utils
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+
+# Fonts (Liberation = metric-compatible with Microsoft Office fonts)
+noto-fonts
+noto-fonts-emoji
+ttf-liberation
+ttf-dejavu
+
+# Setup manager + installer
+python
+pyside6
+sudo
+polkit
+rsync
+arch-install-scripts
+grub
+efibootmgr
+dosfstools
+btrfs-progs
+
+# Linux app layers
+flatpak
+distrobox
+podman

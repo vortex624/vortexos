@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Runs once per user at first Plasma login: Vortex Setup checks that the
+# Vortex Glass layout (menu bar + dock) is in place and shows the Welcome page.
+MARK="$HOME/.config/vortexos/firstlogin-done"
+[[ -f "$MARK" ]] && exit 0
+mkdir -p "$(dirname "$MARK")"
+sleep 3
+touch "$MARK"
+exec vortex-setup --welcome --firstlogin

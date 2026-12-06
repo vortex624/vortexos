@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# VortexOS task runner used by Vortex Setup. Each task can also be run by hand.
+#   root tasks:  multilib flathub windows android android-gapps libreoffice
+#                onlyoffice browser update
+#   user tasks:  ms365 container-ubuntu container-fedora container-arch
+#                container-debian aur
+set -Eeuo pipefail
+TASK="${1:-help}"
+
+need_root() { [[ $EUID -eq 0 ]] || { echo "This task needs administrator rights (run with sudo/pkexec)." >&2; exit 1; }; }
+need_user() { [[ $EUID -ne 0 ]] || { echo "Run this task as your normal user, not root." >&2; exit 1; }; }
+say() { echo ">>> $*"; }
+pac() { pacman -S --needed --noconfirm "$@"; }
+
+enable_multilib() {
+    if ! grep -q '^\[multilib\]' /etc/pacman.conf; then
+        say "Enabling the multilib repository"
+        sed -i '/^#\[multilib\]/{s/^#//;n;s/^#//}' /etc/pacman.conf
+    fi
+    pacman -Sy --noconfirm
+}
+
+enable_flathub() {
+    say "Adding Flathub"
+    flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+}
+
+android_setup() {
+    local variant="$1"
+    if ! command -v waydroid >/dev/null; then
+        say "Installing Waydroid"
+        if ! pac waydroid; then
+            echo "Waydroid is not in the official repos on this snapshot." >&2
+            echo "Install the AUR helper from Vortex Setup, then run: yay -S waydroid" >&2
+            exit 1
+        fi
+    fi
+    if [[ ! -e /lib/modules/$(uname -r)/kernel/drivers/android ]] && ! grep -qw binder /proc/filesystems; then
+        echo "Note: the running kernel has no binder support. Boot the linux-zen kernel." >&2
+    fi
+    say "Downloading Android ($variant) - about 1 GB"
+    waydroid init -f -s "$variant"
+    systemctl enable --now waydroid-container.service
+    # Android apps open in their own desktop windows next to Linux/Windows apps
+    local prop=/var/lib/waydroid/waydroid_base.prop
+    grep -q multi_windows "$prop" 2>/dev/null || echo 'persist.waydroid.multi_windows=true' >> "$prop"
+    say "Android is ready. Android apps appear in the app launcher after the first 'waydroid session start'."
+}
+
+make_webapp() {   # id name url icon
+    local id="$1" name="$2" url="$3" icon="$4" exec_line browser
+    for browser in chromium microsoft-edge-stable google-chrome-stable brave vivaldi-stable; do
+        if command -v "$browser" >/dev/null; then
+            exec_line="$browser --app=$url --class=vortex-$id --user-data-dir=$HOME/.local/share/vortex-webapps/ms365"
+            break
+        fi
+    done
+    exec_line="${exec_line:-firefox --new-window $url}"
+    mkdir -p "$HOME/.local/share/applications"
+    cat > "$HOME/.local/share/applications/vortex-$id.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Comment=$name (Microsoft 365 web app - sign in with your Microsoft account)
+Exec=$exec_line
+Icon=$icon
+StartupWMClass=vortex-$id
+Categories=Office;
+EOF
+}
+
+case "$TASK" in
+    multilib)  need_root; enable_multilib ;;
+    flathub)   need_root; enable_flathub ;;
+    update)    need_root; pacman -Syu --noconfirm; flatpak update -y --system || true ;;
+
+    windows)
+        need_root; enable_multilib
+        say "Installing Wine (runs Windows .exe apps directly)"
+        pac wine winetricks wine-mono wine-gecko lib32-mesa lib32-vulkan-icd-loader || pac wine winetricks
+        enable_flathub
+        say "Installing Bottles (manages Windows app environments)"
+        flatpak install --system -y --noninteractive flathub com.usebottles.bottles
+        say "Done. Double-click any .exe, or open Bottles to install Windows programs." ;;
+
+    android)        need_root; android_setup VANILLA ;;
+    android-gapps)  need_root; android_setup GAPPS ;;
+
+    libreoffice) need_root; pac libreoffice-fresh ;;
+    onlyoffice)
+        need_root; enable_flathub
+        flatpak install --system -y --noninteractive flathub org.onlyoffice.desktopeditors ;;
+    browser)
+        need_root
+        command -v chromium >/dev/null || pac chromium ;;
+
+    ms365)
+        need_user
+        make_webapp word       "Word"       "https://www.microsoft365.com/launch/word"       x-office-document
+        make_webapp excel      "Excel"      "https://www.microsoft365.com/launch/excel"      x-office-spreadsheet
+        make_webapp powerpoint "PowerPoint" "https://www.microsoft365.com/launch/powerpoint" x-office-presentation
+        make_webapp outlook    "Outlook"    "https://outlook.office.com/mail/"               internet-mail
+        make_webapp onenote    "OneNote"    "https://www.onenote.com/notebooks"              x-office-address-book
+        make_webapp teams      "Teams"      "https://teams.microsoft.com/"                   internet-group-chat
+        update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+        say "Microsoft 365 apps added to the app launcher." ;;
+
+    container-ubuntu) need_user; distrobox create -Y --name ubuntu --image docker.io/library/ubuntu:24.04 ;;
+    container-fedora) need_user; distrobox create -Y --name fedora --image registry.fedoraproject.org/fedora:latest ;;
+    container-debian) need_user; distrobox create -Y --name debian --image docker.io/library/debian:stable ;;
+    container-arch)   need_user; distrobox create -Y --name arch   --image docker.io/library/archlinux:latest ;;
+
+    aur)
+        need_user
+        say "Installing the yay AUR helper"
+        sudo pacman -S --needed --noconfirm base-devel git
+        tmp="$(mktemp -d)"
+        git clone https://aur.archlinux.org/yay-bin.git "$tmp/yay-bin"
+        ( cd "$tmp/yay-bin" && makepkg -si --noconfirm )
+        rm -rf "$tmp" ;;
+
+    *) sed -n '2,6p' "$0"; exit 1 ;;
+esac

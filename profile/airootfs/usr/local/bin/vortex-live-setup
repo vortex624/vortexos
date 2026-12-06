@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Creates the passwordless "live" user for the VortexOS live session.
+set -e
+if ! id live >/dev/null 2>&1; then
+    useradd -m -G wheel,audio,video,network,storage -s /bin/bash -c "VortexOS Live" live
+fi
+passwd -d live >/dev/null
+grep -q '^live:' /etc/subuid 2>/dev/null || usermod --add-subuids 100000-165535 --add-subgids 100000-165535 live
+install -d -m 750 /etc/sudoers.d
+echo 'live ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/10-live
+chmod 440 /etc/sudoers.d/10-live
+
+# Desktop shortcuts for the live session
+install -d -o live -g live /home/live/Desktop
+for f in vortex-install.desktop vortex-setup.desktop; do
+    sed '/^NoDisplay/d' "/usr/share/applications/$f" > "/home/live/Desktop/$f"
+    chown live:live "/home/live/Desktop/$f"
+    chmod 755 "/home/live/Desktop/$f"
+done

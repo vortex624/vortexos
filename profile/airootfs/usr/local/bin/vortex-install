@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+# VortexOS offline installer. Copies the live system to a disk, then turns it
+# into a normal installed system. Driven by Vortex Setup, but usable directly:
+#
+#   echo 'secret' | sudo vortex-install --disk /dev/sda --user alex \
+#        --fullname "Alex" --hostname vortex --timezone Asia/Kolkata \
+#        --locale en_US.UTF-8 --keymap us --fs btrfs [--copy-config-from /home/live]
+#
+# The user's password is read from the first line of standard input.
+# Progress lines look like:  ##PROGRESS <percent> <message>
+set -Eeuo pipefail
+
+DISK="" USERNAME="" FULLNAME="" HOSTNAME_="vortexos" TIMEZONE="UTC"
+LOCALE="en_US.UTF-8" KEYMAP="us" FS="btrfs" COPY_FROM="" SWAP="zram"
+MNT=/mnt/vortex-target
+
+progress() { echo "##PROGRESS $1 $2"; }
+die() { echo "##ERROR $*" >&2; exit 1; }
+trap 'die "failed at line $LINENO: $BASH_COMMAND"' ERR
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --disk) DISK="$2"; shift 2;;
+        --user) USERNAME="$2"; shift 2;;
+        --fullname) FULLNAME="$2"; shift 2;;
+        --hostname) HOSTNAME_="$2"; shift 2;;
+        --timezone) TIMEZONE="$2"; shift 2;;
+        --locale) LOCALE="$2"; shift 2;;
+        --keymap) KEYMAP="$2"; shift 2;;
+        --fs) FS="$2"; shift 2;;
+        --copy-config-from) COPY_FROM="$2"; shift 2;;
+        --no-swap) SWAP="none"; shift;;
+        *) die "unknown option $1";;
+    esac
+done
+
+FULLNAME="${FULLNAME//[\"\$\`\\]/}"
+[[ $EUID -eq 0 ]] || die "must run as root"
+[[ -b "$DISK" ]] || die "not a block device: $DISK"
+[[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid username"
+[[ "$HOSTNAME_" =~ ^[A-Za-z0-9-]{1,63}$ ]] || die "invalid hostname"
+[[ "$FS" == btrfs || "$FS" == ext4 ]] || die "filesystem must be btrfs or ext4"
+[[ -e "/usr/share/zoneinfo/$TIMEZONE" ]] || die "unknown timezone $TIMEZONE"
+IFS= read -r PASSWORD || true
+[[ -n "${PASSWORD:-}" ]] || die "no password given on stdin"
+
+# Never install over the medium we booted from.
+BOOTSRC="$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)"
+if [[ -n "$BOOTSRC" ]]; then
+    BOOTDISK="/dev/$(lsblk -no PKNAME "$BOOTSRC" | head -n1)"
+    [[ "$BOOTDISK" != "$DISK" ]] || die "$DISK is the VortexOS boot medium"
+fi
+
+UEFI=0; [[ -d /sys/firmware/efi/efivars ]] && UEFI=1
+
+# ---------------------------------------------------------------- partition
+progress 2 "Preparing $DISK"
+umount -R "$MNT" 2>/dev/null || true
+swapoff -a 2>/dev/null || true
+for p in $(lsblk -lnpo NAME "$DISK" | tail -n +2); do umount "$p" 2>/dev/null || true; done
+wipefs -af "$DISK"
+
+progress 5 "Partitioning ($([[ $UEFI == 1 ]] && echo UEFI || echo BIOS))"
+if [[ $UEFI == 1 ]]; then
+    sfdisk --wipe always --label gpt "$DISK" <<'EOF'
+size=1GiB, type=uefi, name=VORTEX_EFI
+type=linux, name=VORTEX_ROOT
+EOF
+else
+    sfdisk --wipe always --label gpt "$DISK" <<'EOF'
+size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name=BIOS_BOOT
+type=linux, name=VORTEX_ROOT
+EOF
+fi
+partprobe "$DISK" 2>/dev/null || true
+udevadm settle
+mapfile -t PARTS < <(lsblk -lnpo NAME,TYPE "$DISK" | awk '$2=="part"{print $1}')
+FIRST="${PARTS[0]}"; ROOT="${PARTS[1]}"
+
+progress 8 "Creating filesystems"
+if [[ $UEFI == 1 ]]; then mkfs.fat -F32 -n VORTEX_EFI "$FIRST"; fi
+mkdir -p "$MNT"
+if [[ "$FS" == btrfs ]]; then
+    mkfs.btrfs -f -L VortexOS "$ROOT"
+    mount "$ROOT" "$MNT"
+    for sv in @ @home @log @cache @snapshots; do btrfs subvolume create "$MNT/$sv"; done
+    umount "$MNT"
+    OPTS="noatime,compress=zstd:1"
+    mount -o "$OPTS,subvol=@" "$ROOT" "$MNT"
+    mkdir -p "$MNT"/{home,var/log,var/cache,.snapshots}
+    mount -o "$OPTS,subvol=@home" "$ROOT" "$MNT/home"
+    mount -o "$OPTS,subvol=@log" "$ROOT" "$MNT/var/log"
+    mount -o "$OPTS,subvol=@cache" "$ROOT" "$MNT/var/cache"
+    mount -o "$OPTS,subvol=@snapshots" "$ROOT" "$MNT/.snapshots"
+else
+    mkfs.ext4 -F -L VortexOS "$ROOT"
+    mount "$ROOT" "$MNT"
+fi
+if [[ $UEFI == 1 ]]; then mkdir -p "$MNT/boot"; mount "$FIRST" "$MNT/boot"; fi
+
+# --------------------------------------------------------------------- copy
+progress 12 "Copying VortexOS to disk (several minutes)"
+SRC=/run/archiso/airootfs
+[[ -d "$SRC/usr" ]] || SRC=/
+rsync -aHAXx --numeric-ids --info=progress2 --no-inc-recursive \
+    --exclude='/boot/*' --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' \
+    --exclude='/run/*' --exclude='/tmp/*' --exclude='/mnt/*' --exclude='/home/live' \
+    --exclude='/var/cache/pacman/pkg/*' --exclude='/var/log/*' \
+    "$SRC/" "$MNT/" | while IFS= read -r -d $'\r' line; do
+        pct=$(grep -oE '[0-9]+%' <<<"$line" | head -n1 | tr -d %) || true
+        [[ -n "${pct:-}" ]] && progress $((12 + pct * 58 / 100)) "Copying files ($pct%)"
+    done
+
+progress 71 "Installing kernel"
+KSRC=""
+for k in "$SRC/boot/vmlinuz-linux-zen" /run/archiso/bootmnt/arch/boot/x86_64/vmlinuz-linux-zen; do
+    [[ -f "$k" ]] && { KSRC="$k"; break; }
+done
+[[ -n "$KSRC" ]] || die "could not find the linux-zen kernel image"
+mkdir -p "$MNT/boot"
+cp "$KSRC" "$MNT/boot/vmlinuz-linux-zen"
+
+# ------------------------------------------------------- strip live-only bits
+progress 74 "Removing live-session configuration"
+for f in \
+    etc/systemd/system/getty@tty1.service.d/autologin.conf \
+    etc/sddm.conf.d/10-vortex-live.conf \
+    etc/polkit-1/rules.d/49-vortex-live.rules \
+    etc/systemd/system/vortex-live.service \
+    etc/mkinitcpio.conf.d/archiso.conf \
+    etc/mkinitcpio.d/linux-zen.preset \
+    etc/systemd/system/pacman-init.service \
+    etc/systemd/system/etc-pacman.d-gnupg.mount \
+    etc/systemd/system/choose-mirror.service \
+    etc/systemd/system/livecd-talk.service \
+    etc/systemd/system/livecd-alsa-unmuter.service \
+    etc/systemd/journald.conf.d/volatile-storage.conf \
+    etc/systemd/logind.conf.d/do-not-suspend.conf \
+    etc/ssh/sshd_config.d/10-archiso.conf \
+    etc/sudoers.d/10-live \
+    root/.automated_script.sh root/.zlogin; do
+    rm -f "$MNT/$f"
+done
+find "$MNT/etc/systemd/system" -type l \( -name 'vortex-live.service' -o -name 'pacman-init.service' \
+    -o -name 'choose-mirror.service' -o -name 'livecd-*' -o -name 'reflector.service' \
+    -o -name 'sshd.service' -o -name 'cloud-*' \) -delete
+find "$MNT/etc/systemd/system" -xtype l -delete
+: > "$MNT/etc/motd"
+cp /etc/pacman.d/mirrorlist "$MNT/etc/pacman.d/mirrorlist" 2>/dev/null || true
+sed -i '/^#\[multilib\]/{s/^#//;n;s/^#//}' "$MNT/etc/pacman.conf"
+
+# -------------------------------------------------------------------- fstab
+progress 76 "Writing fstab"
+genfstab -U "$MNT" > "$MNT/etc/fstab"
+
+cat > "$MNT/etc/mkinitcpio.d/linux-zen.preset" <<'EOF'
+ALL_kver="/boot/vmlinuz-linux-zen"
+PRESETS=('default' 'fallback')
+default_image="/boot/initramfs-linux-zen.img"
+fallback_image="/boot/initramfs-linux-zen-fallback.img"
+fallback_options="-S autodetect"
+EOF
+
+ROOT_UUID="$(blkid -s UUID -o value "$ROOT")"
+KOPTS="root=UUID=$ROOT_UUID rw quiet splash loglevel=3"
+[[ "$FS" == btrfs ]] && KOPTS+=" rootflags=subvol=@"
+
+# ------------------------------------------------------- configure in chroot
+progress 78 "Configuring system"
+cat > "$MNT/root/vortex-configure.sh" <<EOF
+set -e
+ln -sf "/usr/share/zoneinfo/$TIMEZONE" /etc/localtime
+hwclock --systohc || true
+sed -i 's/^#\\($LOCALE\\)/\\1/' /etc/locale.gen
+grep -q '^en_US.UTF-8' /etc/locale.gen || sed -i 's/^#\\(en_US.UTF-8\\)/\\1/' /etc/locale.gen
+locale-gen
+echo "LANG=$LOCALE" > /etc/locale.conf
+echo "KEYMAP=$KEYMAP" > /etc/vconsole.conf
+echo "$HOSTNAME_" > /etc/hostname
+printf '127.0.0.1 localhost\n::1 localhost\n127.0.1.1 %s.localdomain %s\n' "$HOSTNAME_" "$HOSTNAME_" > /etc/hosts
+
+passwd -l root
+useradd -m -G wheel,audio,video,network,storage -s /bin/bash -c "$FULLNAME" "$USERNAME"
+grep -q "^$USERNAME:" /etc/subuid || usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USERNAME"
+echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
+chmod 440 /etc/sudoers.d/10-wheel
+
+pacman-key --init
+pacman-key --populate archlinux
+
+systemctl enable NetworkManager bluetooth systemd-timesyncd fstrim.timer
+systemctl enable sddm
+systemctl set-default graphical.target
+EOF
+arch-chroot "$MNT" bash /root/vortex-configure.sh
+rm -f "$MNT/root/vortex-configure.sh"
+printf '%s:%s\n' "$USERNAME" "$PASSWORD" | arch-chroot "$MNT" chpasswd
+
+if [[ "$SWAP" == zram && -x "$MNT/usr/lib/systemd/system-generators/zram-generator" ]]; then
+    printf '[zram0]\nzram-size = ram / 2\ncompression-algorithm = zstd\n' > "$MNT/etc/systemd/zram-generator.conf"
+fi
+
+# Carry over customizations made in the live session
+if [[ -n "$COPY_FROM" && -d "$COPY_FROM/.config" ]]; then
+    progress 82 "Copying your customizations"
+    UHOME="$MNT/home/$USERNAME"
+    mkdir -p "$UHOME/.config" "$UHOME/.local/share"
+    for c in kdeglobals kwinrc kcminputrc plasmarc plasmashellrc \
+             plasma-org.kde.plasma.desktop-appletsrc kscreenlockerrc Kvantum vortexos; do
+        [[ -e "$COPY_FROM/.config/$c" ]] && cp -a "$COPY_FROM/.config/$c" "$UHOME/.config/"
+    done
+    [[ -d "$COPY_FROM/.local/share/applications" ]] && cp -a "$COPY_FROM/.local/share/applications" "$UHOME/.local/share/"
+    rm -f "$UHOME/.config/vortexos/firstlogin-done"
+    arch-chroot "$MNT" chown -R "$USERNAME:$USERNAME" "/home/$USERNAME"
+fi
+
+progress 85 "Building initramfs"
+arch-chroot "$MNT" mkinitcpio -P
+
+progress 92 "Installing bootloader"
+if [[ $UEFI == 1 ]]; then
+    arch-chroot "$MNT" bootctl install --esp-path=/boot
+    mkdir -p "$MNT/boot/loader/entries"
+    printf 'default vortexos.conf\ntimeout 3\nconsole-mode max\neditor no\n' > "$MNT/boot/loader/loader.conf"
+    cat > "$MNT/boot/loader/entries/vortexos.conf" <<EOF
+title   VortexOS
+linux   /vmlinuz-linux-zen
+initrd  /initramfs-linux-zen.img
+options $KOPTS
+EOF
+    cat > "$MNT/boot/loader/entries/vortexos-fallback.conf" <<EOF
+title   VortexOS (fallback)
+linux   /vmlinuz-linux-zen
+initrd  /initramfs-linux-zen-fallback.img
+options $KOPTS
+EOF
+else
+    sed -i 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR="VortexOS"/' "$MNT/etc/default/grub"
+    sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3"/' "$MNT/etc/default/grub"
+    arch-chroot "$MNT" grub-install --target=i386-pc "$DISK"
+    arch-chroot "$MNT" grub-mkconfig -o /boot/grub/grub.cfg
+fi
+
+progress 98 "Finishing"
+sync
+umount -R "$MNT"
+progress 100 "VortexOS is installed. Remove the USB stick and restart."
+echo "##DONE"
