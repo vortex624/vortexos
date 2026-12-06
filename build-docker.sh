@@ -9,4 +9,4 @@ ENGINE="${ENGINE:-$(command -v docker || command -v podman)}"
     -v "$HERE":/vortexos \
     -e WORK=/tmp/vortex-work -e OUT=/vortexos/out \
     docker.io/archlinux:latest \
-    bash -c 'pacman -Syu --noconfirm --needed archiso && bash /vortexos/build.sh'
+    bash -c 'pacman-key --init && pacman-key --populate archlinux && pacman -Syu --noconfirm --needed archiso && bash /vortexos/build.sh'

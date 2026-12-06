@@ -82,7 +82,7 @@ cp -a "$HERE/profile/airootfs/." "$PROFILE/airootfs/"
 
 SYSD="$PROFILE/airootfs/etc/systemd/system"
 # Use NetworkManager instead of releng's systemd-networkd + iwd.
-find "$SYSD" \( -name 'systemd-networkd*' -o -name 'iwd.service' \) -delete
+find "$SYSD" \( -name 'systemd-networkd*' -o -name 'iwd.service' \) -exec rm -rf {} +
 mkdir -p "$SYSD/multi-user.target.wants" "$SYSD/bluetooth.target.wants"
 ln -sf /usr/lib/systemd/system/NetworkManager.service  "$SYSD/multi-user.target.wants/NetworkManager.service"
 ln -sf /usr/lib/systemd/system/bluetooth.service        "$SYSD/bluetooth.target.wants/bluetooth.service"
