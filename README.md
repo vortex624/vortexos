@@ -17,7 +17,46 @@ manager for heavy customization, and includes a graphical installer.
 
 ---
 
-## 1. Get the bootable ISO
+## ⬇️ Download & install
+
+**[Download the latest VortexOS release →](https://github.com/vortex624/vortexos/releases/latest)**
+
+GitHub doesn't allow single files over 2 GB, so the ISO comes in **2 parts**.
+Download **both** `.7z.001` and `.7z.002` into the same folder, then put them back together:
+
+| Your computer | How to get the `.iso` |
+|---|---|
+| **Windows** | Install [7-Zip](https://www.7-zip.org), right-click `…7z.001` → **7-Zip → Extract Here** |
+| **Mac** | Install [Keka](https://www.keka.io) or The Unarchiver, then double-click `…7z.001` |
+| **Linux** | `7z x vortexos-*.7z.001` |
+
+You'll get **`vortexos-…-x86_64.iso`**. That file is the OS.
+
+### Try it in a virtual machine (safest, nothing on your PC changes)
+1. Install [VirtualBox](https://www.virtualbox.org).
+2. Click **New**, set Type **Linux** and Version **Arch Linux (64-bit)**, and choose the `.iso` as the ISO image.
+3. Give it **4 GB+ RAM**, **2+ CPUs** and a **30 GB** disk. Under Display, turn on **3D acceleration**.
+4. Start it. VortexOS boots straight to the desktop.
+
+### Run it on a real PC from a USB stick (8 GB+)
+1. Put the `.iso` on the USB stick with [Ventoy](https://www.ventoy.net) (install Ventoy on the stick, then copy the `.iso` onto it) or [balenaEtcher](https://etcher.balena.io).
+2. Restart the PC and open the boot menu (usually **F12**, **F11**, **F8** or **Esc** while it starts).
+   **Secure Boot must be turned off** in the BIOS/UEFI settings.
+3. Choose the USB stick. You're now in the **live** VortexOS. Nothing is installed yet, so you can look around freely.
+
+### Install it permanently
+In the live system, double-click **Install VortexOS** on the desktop. Pick a disk, then enter your name and password.
+⚠️ **The whole chosen disk is erased**, so back up first or use a spare disk. Installing takes 10–20 minutes.
+Afterwards, remove the USB stick and restart.
+
+**Recommended PC:** 64-bit Intel/AMD CPU, 4 GB RAM (8 GB for Android apps), 30 GB disk.
+Android apps need Intel or AMD graphics (not NVIDIA).
+
+---
+
+## Build the ISO yourself (for developers)
+
+### 1. Get the bootable ISO
 
 Building means downloading about 3 GB of Arch packages, so the ISO is built
 on GitHub's servers or on your own machine. Pick **one** of the options below.

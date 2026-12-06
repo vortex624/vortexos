@@ -1,0 +1,13 @@
+## How to install
+
+GitHub limits files to 2 GB, so the ISO is split into **2 parts**. Download **both** `.7z.001` and `.7z.002` into the same folder.
+
+1. **Join the parts:**
+   - **Windows:** install [7-Zip](https://www.7-zip.org), then right-click `.7z.001` → 7-Zip → Extract Here.
+   - **Mac:** use [Keka](https://www.keka.io) and double-click `.7z.001`.
+   - **Linux:** run `7z x vortexos-*.7z.001`.
+2. You now have `vortexos-…-x86_64.iso`.
+3. **Try it in [VirtualBox](https://www.virtualbox.org)** (4 GB RAM, 3D acceleration on), or put it on a USB stick with [Ventoy](https://www.ventoy.net) and boot from it, with **Secure Boot off**.
+4. To install, double-click **Install VortexOS** on the live desktop. ⚠️ This erases the chosen disk.
+
+The full guide is in the [README](https://github.com/vortex624/vortexos#readme).

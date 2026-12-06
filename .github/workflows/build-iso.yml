@@ -5,6 +5,9 @@ on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -37,3 +40,17 @@ jobs:
             out/*.sha256
           compression-level: 0
           retention-days: 14
+
+      - name: Publish public release (split into 2 parts for GitHub's 2 GB file limit)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          command -v 7z >/dev/null || sudo apt-get install -y p7zip-full
+          cd out
+          ISO=$(ls vortexos-*.iso)
+          sudo 7z a -mx0 -v1900m "${ISO%.iso}.7z" "$ISO"
+          TAG="v$(date -u +%Y.%m.%d)-${{ github.run_number }}"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --latest \
+            --title "VortexOS $(date -u +%Y.%m.%d) (build ${{ github.run_number }})" \
+            --notes-file ../RELEASE_NOTES.md \
+            "${ISO%.iso}".7z.* "$ISO.sha256"
