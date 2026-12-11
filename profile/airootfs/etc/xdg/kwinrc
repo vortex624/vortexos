@@ -1,22 +1,28 @@
 [org.kde.kdecoration2]
 library=org.kde.kwin.aurorae
-theme=__aurorae__svg__VortexGlass
+theme=__aurorae__svg__VortexGlassDark
 ButtonsOnLeft=XIA
 ButtonsOnRight=
 BorderSize=None
 BorderSizeAuto=false
 
 [Plugins]
-blurEnabled=true
+# Liquid Glass (kwin-effects-glass, refraction) replaces the stock blur.
+# build.sh flips these two lines if the glass effect could not be built.
+glassEnabled=true
+blurEnabled=false
 contrastEnabled=true
 magiclampEnabled=true
 squashEnabled=false
 wobblywindowsEnabled=false
-slidebackEnabled=false
 
 [Effect-blur]
 BlurStrength=11
 NoiseStrength=3
+
+[Effect-glass]
+BlurStrength=11
+NoiseStrength=2
 
 [Effect-overview]
 BorderActivate=9

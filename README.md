@@ -1,19 +1,23 @@
 # VortexOS
 
-An Arch Linux–based desktop OS with a macOS-style **Vortex Glass** desktop.
+An Arch Linux–based desktop OS with a **Liquid Glass** desktop in black + purple (dark) or white + purple (light).
 It runs **Linux, Windows and Android apps side by side**, has a full setup
 manager for heavy customization, and includes a graphical installer.
 
 | | |
 |---|---|
 | Base | Arch Linux (rolling), `linux-zen` kernel |
-| Desktop | KDE Plasma 6 on Wayland, with a top menu bar + global menu, a floating glass dock, a Launchpad-style app grid and traffic-light window buttons |
-| Glass | Blur and translucency on panels, menus, popups, window title bars and app windows (Kvantum + KWin blur), adjustable from Vortex Setup |
+| Desktop | KDE Plasma 6 on Wayland. No top bar: one floating liquid-glass dock holds the menu, a Launchpad-style app grid, apps, tray and clock. Traffic-light window buttons |
+| Liquid Glass | Real refraction (the background bends at glass edges) via the kwin-effects-glass KWin effect, plus blur and translucency on the dock, menus, title bars and app windows |
+| Look | Dark mode is black + purple; light mode is white + purple, each with a matching purple-swirl wallpaper |
 | Windows apps | Wine (preinstalled), plus Bottles with one click |
 | Android apps | Waydroid, one click (with or without Google Play); each app gets its own window |
 | Linux apps | Native packages, Flathub, the AUR (yay), and Distrobox containers (Ubuntu, Fedora, Debian, Arch) |
 | Office | Microsoft 365 web apps (Word, Excel, PowerPoint, Outlook, OneNote, Teams) as standalone apps, ONLYOFFICE, or LibreOffice |
-| Setup manager | **Vortex Setup**: appearance, glass, dock, menu bar, effects, app layers, Office, profiles (export/import), install to disk |
+| Setup manager | **Vortex Setup**: full-screen and made of liquid glass, with a light/dark switch that's always visible. Covers appearance, glass, dock, effects, app layers, Office, profiles (export/import) and install to disk |
+
+![Vortex Setup, dark](branding/setup-dark.png)
+![Vortex Setup, light](branding/setup-light.png)
 
 ---
 
@@ -119,12 +123,13 @@ profile/airootfs/           files copied into the OS
   usr/lib/vortexos/setup/vortex_setup.py   Vortex Setup (PySide6)
   usr/local/bin/vortex-install             offline disk installer (UEFI: systemd-boot, BIOS: GRUB; Btrfs or ext4)
   usr/local/bin/vortex-tasks               installs app layers / Office (used by Vortex Setup)
-  usr/share/plasma/look-and-feel/org.vortexos.glass   menu bar + dock layout
+  usr/share/plasma/look-and-feel/org.vortexos.glass   dock layout
   usr/share/aurorae/themes/VortexGlass*    glass title bars with traffic-light buttons
   usr/share/Kvantum/VortexGlass*           translucent, blurred app style
   usr/share/color-schemes/                 light and dark colour schemes
   etc/xdg/                                 system-wide defaults (blur, genie effect, fonts)
-tools/make_assets.py        regenerates logo, wallpapers, splash and window decorations
+tools/make_assets.py        regenerates logo, wallpapers (from branding/wallpaper-source.png), splash and window decorations
+tools/make_themes.py        regenerates the colour schemes and Kvantum themes
 ```
 
 ## 5. Customize the build

@@ -2,7 +2,7 @@
 widgetStyle=kvantum
 
 [kdeglobals][General]
-ColorScheme=VortexGlass
+ColorScheme=VortexGlassDark
 
 [kdeglobals][Icons]
 Theme=breeze
@@ -21,7 +21,7 @@ LayoutName=org.kde.breeze.desktop
 
 [kwinrc][org.kde.kdecoration2]
 library=org.kde.kwin.aurorae
-theme=__aurorae__svg__VortexGlass
+theme=__aurorae__svg__VortexGlassDark
 
 [KSplash]
 Theme=org.kde.breeze

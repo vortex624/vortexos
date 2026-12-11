@@ -42,6 +42,32 @@ if [[ -f "$PROFILE/airootfs/etc/mkinitcpio.d/linux.preset" ]]; then
     mv "$PROFILE/airootfs/etc/mkinitcpio.d/linux.preset" "$PROFILE/airootfs/etc/mkinitcpio.d/linux-zen.preset"
 fi
 
+# --- AUR: real Liquid Glass (refraction) KWin effect ------------------------
+# Built here and served to mkarchiso from a local repo. If it fails to build
+# (e.g. a brand-new KWin), the ISO falls back to KWin's stock blur.
+build_aur() {
+    local pkg="$1" dir="/tmp/aur-$1"
+    pacman -S --needed --noconfirm base-devel git sudo >/dev/null
+    id builder >/dev/null 2>&1 || useradd -m builder
+    echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-builder
+    rm -rf "$dir"
+    sudo -u builder git clone --depth 1 "https://aur.archlinux.org/$pkg.git" "$dir" &&
+    ( cd "$dir" && sudo -u builder makepkg -s --noconfirm --needed ) &&
+    cp "$dir"/*.pkg.tar.zst "$LOCALREPO/"
+}
+LOCALREPO="$WORK/localrepo"
+mkdir -p "$LOCALREPO"
+GLASS=0
+log "Building Liquid Glass effect (kwin-effects-glass) from the AUR"
+if build_aur kwin-effects-glass-git; then
+    repo-add "$LOCALREPO/vortex-local.db.tar.gz" "$LOCALREPO"/*.pkg.tar.zst
+    printf '\n[vortex-local]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$LOCALREPO" >> "$PROFILE/pacman.conf"
+    echo kwin-effects-glass-git >> "$PROFILE/packages.x86_64"
+    GLASS=1
+else
+    warn "kwin-effects-glass failed to build - using stock blur instead"
+fi
+
 # --- packages ---------------------------------------------------------------
 log "Adding VortexOS packages"
 grep -vE '^\s*(#|$)' "$HERE/profile/packages.x86_64" >> "$PROFILE/packages.x86_64"
@@ -79,6 +105,10 @@ EOF
 # --- overlay our root filesystem --------------------------------------------
 log "Overlaying VortexOS files"
 cp -a "$HERE/profile/airootfs/." "$PROFILE/airootfs/"
+
+if [[ $GLASS == 0 ]]; then
+    sed -i 's/^glassEnabled=true/glassEnabled=false/; s/^blurEnabled=false/blurEnabled=true/' "$PROFILE/airootfs/etc/xdg/kwinrc"
+fi
 
 SYSD="$PROFILE/airootfs/etc/systemd/system"
 # Use NetworkManager instead of releng's systemd-networkd + iwd.

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Vortex Setup - the VortexOS setup manager.
 
-Customizes the Vortex Glass desktop (light/dark, accent, glass blur and
-transparency, fonts, icons, window buttons, dock, menu bar, effects), adds
-Windows / Android / Linux app support and Office suites, saves and loads
-customization profiles, and installs VortexOS to disk from the live session.
+Full-screen, liquid-glass setup manager. Customizes the Vortex Glass desktop
+(light/dark, accent, Liquid Glass refraction, blur and transparency, wallpaper,
+fonts, icons, window buttons, dock, effects), adds Windows / Android / Linux app
+support and Office suites, saves and loads customization profiles, and installs
+VortexOS to disk from the live session.
 """
 import argparse
+import glob
 import json
 import re
 import shutil
@@ -14,8 +16,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon
+from PySide6.QtCore import QPoint, QPointF, QProcess, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor, QFont, QIcon, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPalette,
+    QPen, QPixmap, QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
     QFileDialog, QFontComboBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
@@ -29,7 +34,7 @@ try:
 except ImportError:  # pragma: no cover
     QDBusConnection = QDBusInterface = None
 
-VERSION = "1.0"
+VERSION = "2.0"
 HOME = Path.home()
 CFG_DIR = HOME / ".config" / "vortexos"
 PROFILE_FILE = CFG_DIR / "profile.json"
@@ -39,28 +44,37 @@ TASKS = "/usr/local/bin/vortex-tasks"
 INSTALLER = "/usr/local/bin/vortex-install"
 
 DEFAULTS = {
-    "mode": "light",
-    "accent": "#3b82f6",
+    "mode": "dark",
+    "accent": "#8b5cf6",
+    "liquid_glass": True,
     "blur": 11,
-    "noise": 3,
-    "window_transparency": 22,
-    "menu_transparency": 18,
+    "noise": 2,
+    "window_transparency": 24,
+    "menu_transparency": 20,
     "wallpaper": WALL_PKG,
     "font": "Inter",
     "font_size": 10,
-    "icon_theme": "breeze",
+    "icon_theme": "auto",
     "buttons": "left",
     "dock_position": "bottom",
     "dock_size": 58,
-    "dock_hiding": "dodgewindows",
+    "dock_hiding": "none",
     "dock_floating": True,
-    "global_menu": True,
     "genie": True,
     "wobbly": False,
 }
 
-ACCENTS = [("Blue", "#3b82f6"), ("Purple", "#8b5cf6"), ("Pink", "#ec4899"), ("Red", "#ef4444"),
-           ("Orange", "#f97316"), ("Yellow", "#eab308"), ("Green", "#22c55e"), ("Graphite", "#6b7280")]
+ACCENTS = [("Purple", "#8b5cf6"), ("Violet", "#7c3aed"), ("Lavender", "#a78bfa"), ("Magenta", "#d946ef"),
+           ("Pink", "#ec4899"), ("Blue", "#3b82f6"), ("Teal", "#14b8a6"), ("Graphite", "#6b7280")]
+
+THEME = {
+    "dark": dict(text="#f3eeff", muted="#b3a9cc", tint=QColor(10, 8, 18, 150), base=QColor(12, 10, 18),
+                 edge=QColor(255, 255, 255, 120), field="rgba(255,255,255,0.08)", field_b="rgba(255,255,255,0.14)",
+                 hover="rgba(255,255,255,0.10)", dim=QColor(0, 0, 0, 70)),
+    "light": dict(text="#1e1530", muted="#5f5675", tint=QColor(255, 255, 255, 120), base=QColor(250, 248, 255),
+                  edge=QColor(255, 255, 255, 230), field="rgba(255,255,255,0.55)", field_b="rgba(124,58,237,0.18)",
+                  hover="rgba(124,58,237,0.08)", dim=QColor(255, 255, 255, 40)),
+}
 
 
 # --------------------------------------------------------------------- helpers
@@ -92,8 +106,7 @@ def dbus_call(service, path, iface, method, *args):
         i = QDBusInterface(service, path, iface, QDBusConnection.sessionBus())
         if i.isValid():
             try:
-                reply = i.call(method, *args)
-                vals = reply.arguments()
+                vals = i.call(method, *args).arguments()
                 return vals[0] if vals else ""
             except (TypeError, RuntimeError):
                 pass
@@ -113,10 +126,14 @@ def kwin_reconfigure():
              "org.kde.KWin.reconfigure"])
 
 
+def glass_effect_installed():
+    return bool(glob.glob("/usr/lib/qt6/plugins/kwin/effects/plugins/*glass*"))
+
+
 def load_profile():
     s = dict(DEFAULTS)
     try:
-        s.update(json.loads(PROFILE_FILE.read_text()))
+        s.update({k: v for k, v in json.loads(PROFILE_FILE.read_text()).items() if k in DEFAULTS})
     except (OSError, ValueError):
         pass
     return s
@@ -136,32 +153,50 @@ class Customizer:
     def scheme(s):
         return "VortexGlassDark" if s["mode"] == "dark" else "VortexGlass"
 
+    def mode(self, s):
+        """Fast path for the light/dark switch."""
+        scheme = self.scheme(s)
+        run(["plasma-apply-colorscheme", scheme])
+        run(["plasma-apply-colorscheme", "--accent-color", s["accent"]])
+        kwrite("kwinrc", ["org.kde.kdecoration2"], "theme", f"__aurorae__svg__{scheme}")
+        self.kvantum(s, scheme)
+        self.icons(s)
+        kwin_reconfigure()
+
+    @staticmethod
+    def icons(s):
+        theme = s["icon_theme"]
+        if theme in ("auto", "breeze", "breeze-dark"):
+            theme = "breeze-dark" if s["mode"] == "dark" else "breeze"
+        if Path("/usr/lib/plasma-changeicons").exists():
+            run(["/usr/lib/plasma-changeicons", theme])
+        else:
+            kwrite("kdeglobals", ["Icons"], "Theme", theme)
+
     def appearance(self, s):
         scheme = self.scheme(s)
         run(["plasma-apply-colorscheme", scheme])
         run(["plasma-apply-colorscheme", "--accent-color", s["accent"]])
         kwrite("kwinrc", ["org.kde.kdecoration2"], "library", "org.kde.kwin.aurorae")
         kwrite("kwinrc", ["org.kde.kdecoration2"], "theme", f"__aurorae__svg__{scheme}")
-        if s["buttons"] == "left":
-            kwrite("kwinrc", ["org.kde.kdecoration2"], "ButtonsOnLeft", "XIA")
-            kwrite("kwinrc", ["org.kde.kdecoration2"], "ButtonsOnRight", "")
-        else:
-            kwrite("kwinrc", ["org.kde.kdecoration2"], "ButtonsOnLeft", "M")
-            kwrite("kwinrc", ["org.kde.kdecoration2"], "ButtonsOnRight", "IAX")
-        kwrite("kwinrc", ["Plugins"], "blurEnabled", s["blur"] > 0)
-        kwrite("kwinrc", ["Effect-blur"], "BlurStrength", max(1, s["blur"]))
-        kwrite("kwinrc", ["Effect-blur"], "NoiseStrength", s["noise"])
+        left = s["buttons"] == "left"
+        kwrite("kwinrc", ["org.kde.kdecoration2"], "ButtonsOnLeft", "XIA" if left else "M")
+        kwrite("kwinrc", ["org.kde.kdecoration2"], "ButtonsOnRight", "" if left else "IAX")
+        glass = s["liquid_glass"] and glass_effect_installed()
+        kwrite("kwinrc", ["Plugins"], "glassEnabled", glass and s["blur"] > 0)
+        kwrite("kwinrc", ["Plugins"], "blurEnabled", (not glass) and s["blur"] > 0)
+        for grp in ("Effect-blur", "Effect-glass"):
+            kwrite("kwinrc", [grp], "BlurStrength", max(1, s["blur"]))
+            kwrite("kwinrc", [grp], "NoiseStrength", s["noise"])
         self.kvantum(s, scheme)
         f = f'{s["font"]},{s["font_size"]},-1,5,400,0,0,0,0,0,0,0,0,0,0,1'
         for key in ("font", "menuFont"):
             kwrite("kdeglobals", ["General"], key, f)
         kwrite("kdeglobals", ["General"], "toolBarFont",
                f'{s["font"]},{max(7, s["font_size"] - 1)},-1,5,400,0,0,0,0,0,0,0,0,0,0,1')
-        if Path("/usr/lib/plasma-changeicons").exists():
-            run(["/usr/lib/plasma-changeicons", s["icon_theme"]])
-        else:
-            kwrite("kdeglobals", ["Icons"], "Theme", s["icon_theme"])
-        self.wallpaper(s["wallpaper"])
+        self.icons(s)
+        if s["wallpaper"] and Path(s["wallpaper"]).exists():
+            run(["plasma-apply-wallpaperimage", s["wallpaper"]])
         kwin_reconfigure()
 
     @staticmethod
@@ -178,6 +213,7 @@ class Customizer:
             "popup_blurring": "true" if s["blur"] > 0 else "false",
             "highlight.color": s["accent"],
             "inactive.highlight.color": s["accent"] + "90",
+            "link.color": s["accent"],
         }
         for k, v in subs.items():
             text = re.sub(rf"^{re.escape(k)}=.*$", f"{k}={v}", text, flags=re.M)
@@ -187,32 +223,19 @@ class Customizer:
         (HOME / ".config" / "Kvantum" / "kvantum.kvconfig").write_text(f"[General]\ntheme={theme}\n")
         kwrite("kdeglobals", ["KDE"], "widgetStyle", "kvantum")
 
-    @staticmethod
-    def wallpaper(path):
-        if path and Path(path).exists():
-            run(["plasma-apply-wallpaperimage", path])
-
     def dock(self, s):
         js = """
 var LOC=%s, H=%d, HIDE=%s, FLOAT=%s;
 panels().forEach(function(p){
   var w=p.widgets(), dock=false;
   for (var i=0;i<w.length;i++) if (w[i].type=="org.kde.plasma.icontasks") dock=true;
-  if (!dock || p.location=="top") return;
+  if (!dock) return;
   p.location=LOC; p.height=H; p.hiding=HIDE; p.floating=FLOAT;
   p.lengthMode="fit"; p.alignment="center";
 });
 """ % (json.dumps(s["dock_position"]), int(s["dock_size"]), json.dumps(s["dock_hiding"]),
        "true" if s["dock_floating"] else "false")
         plasma_script(js)
-        has_menu = plasma_script(
-            'var n=0;panels().forEach(function(p){if(p.location=="top")n+=p.widgets("org.kde.plasma.appmenu").length});print(n)')
-        if not s["global_menu"]:
-            plasma_script('panels().forEach(function(p){if(p.location=="top")'
-                          'p.widgets("org.kde.plasma.appmenu").forEach(function(w){w.remove()})})')
-        elif has_menu is not None and str(has_menu).strip() == "0":
-            self.reset_layout()
-            QTimer.singleShot(2500, lambda: plasma_script(js))
         kwrite("kwinrc", ["Plugins"], "magiclampEnabled", s["genie"])
         kwrite("kwinrc", ["Plugins"], "wobblywindowsEnabled", s["wobbly"])
         kwin_reconfigure()
@@ -226,6 +249,136 @@ panels().forEach(function(p){
         self.dock(s)
 
 
+# ------------------------------------------------------------- liquid glass
+class Backdrop(QWidget):
+    """Full-screen wallpaper behind everything; supplies a blurred copy that the
+    glass panels refract."""
+
+    def __init__(self):
+        super().__init__()
+        self.mode = "dark"
+        self.custom = None
+        self._src = QPixmap()
+        self._scaled = QPixmap()
+        self._blur = QPixmap()
+
+    def set_wallpaper(self, mode, custom=None):
+        self.mode, self.custom = mode, custom
+        path = None
+        if custom and Path(custom).is_file():
+            path = custom
+        else:
+            sub = "images_dark" if mode == "dark" else "images"
+            cands = sorted(glob.glob(f"{WALL_PKG}/contents/{sub}/*.jpg")) + \
+                sorted(glob.glob(f"{WALL_PKG}/contents/{sub}/*.png"))
+            cands = [c for c in cands if "screenshot" not in c]
+            path = cands[-1] if cands else None
+        self._src = QPixmap(path) if path else QPixmap()
+        self._rebuild()
+        self.update()
+        for w in self.findChildren(Glass):
+            w.update()
+
+    def _rebuild(self):
+        size = self.size()
+        if size.isEmpty():
+            return
+        if self._src.isNull():
+            pm = QPixmap(size)
+            pm.fill(THEME[self.mode]["base"])
+        else:
+            pm = self._src.scaled(size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            x, y = (pm.width() - size.width()) // 2, (pm.height() - size.height()) // 2
+            pm = pm.copy(x, y, size.width(), size.height())
+        self._scaled = pm
+        # cheap, smooth blur: shrink hard, grow back twice
+        small = pm.scaled(max(1, size.width() // 14), max(1, size.height() // 14),
+                          Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        mid = small.scaled(max(1, size.width() // 4), max(1, size.height() // 4),
+                           Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        self._blur = mid.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
+    def blurred(self):
+        return self._blur
+
+    def resizeEvent(self, e):
+        self._rebuild()
+        super().resizeEvent(e)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        if not self._scaled.isNull():
+            p.drawPixmap(0, 0, self._scaled)
+        p.fillRect(self.rect(), THEME[self.mode]["dim"])
+
+
+class Glass(QFrame):
+    """A Liquid Glass panel: refracts (lenses) the blurred wallpaper at its edges,
+    tints it, and adds a specular rim highlight."""
+
+    def __init__(self, radius=22, edge=18, lens=0.10, parent=None):
+        super().__init__(parent)
+        self.radius, self.edge, self.lens = radius, edge, lens
+        self.setAttribute(Qt.WA_TranslucentBackground)
+
+    def _backdrop(self):
+        w = self.parentWidget()
+        while w is not None and not isinstance(w, Backdrop):
+            w = w.parentWidget()
+        return w
+
+    def paintEvent(self, _e):
+        bd = self._backdrop()
+        if bd is None:
+            return
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        off = self.mapTo(bd, QPoint(0, 0))
+        src = QRectF(off.x(), off.y(), r.width(), r.height())
+        blur = bd.blurred()
+        theme = THEME[bd.mode]
+
+        outer = QPainterPath()
+        outer.addRoundedRect(r, self.radius, self.radius)
+        p.setClipPath(outer)
+        # Refraction: rings from the rim inwards sample an enlarged area of the
+        # backdrop, so content from beyond the edge bends into the glass.
+        steps = 6
+        for i in range(steps, -1, -1):
+            t = i / steps                       # 1 at the rim, 0 inside
+            inset = self.edge * (1 - t)
+            k = self.lens * (t ** 2.2)
+            ring = QPainterPath()
+            ring.addRoundedRect(r.adjusted(inset, inset, -inset, -inset),
+                                max(2.0, self.radius - inset), max(2.0, self.radius - inset))
+            p.save()
+            p.setClipPath(ring, Qt.IntersectClip)
+            dx, dy = src.width() * k / 2, src.height() * k / 2
+            p.drawPixmap(r, blur, src.adjusted(-dx, -dy, dx, dy))
+            p.restore()
+        p.fillPath(outer, theme["tint"])
+        # soft top sheen
+        sheen = QLinearGradient(r.topLeft(), QPointF(r.left(), r.top() + min(80.0, r.height() * 0.45)))
+        sheen.setColorAt(0, QColor(255, 255, 255, 46 if bd.mode == "dark" else 90))
+        sheen.setColorAt(1, QColor(255, 255, 255, 0))
+        p.fillPath(outer, sheen)
+        p.setClipping(False)
+        # specular rim: bright top-left, fading, faint bottom-right
+        rim = QLinearGradient(r.topLeft(), r.bottomRight())
+        c = theme["edge"]
+        rim.setColorAt(0.0, c)
+        rim.setColorAt(0.35, QColor(c.red(), c.green(), c.blue(), 20))
+        rim.setColorAt(0.7, QColor(c.red(), c.green(), c.blue(), 10))
+        rim.setColorAt(1.0, QColor(c.red(), c.green(), c.blue(), int(c.alpha() * 0.55)))
+        p.setPen(QPen(rim, 1.4))
+        p.drawPath(outer)
+        inner = QPainterPath()
+        inner.addRoundedRect(r.adjusted(1.5, 1.5, -1.5, -1.5), self.radius - 1.5, self.radius - 1.5)
+        p.setPen(QPen(QColor(255, 255, 255, 28), 1))
+        p.drawPath(inner)
+
+
 # --------------------------------------------------------------- task runner
 class TaskDialog(QDialog):
     """Runs a queue of commands, showing their output and progress."""
@@ -234,7 +387,7 @@ class TaskDialog(QDialog):
     def __init__(self, parent, title, steps):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(720, 460)
+        self.resize(760, 480)
         self.steps = list(steps)
         lay = QVBoxLayout(self)
         self.label = QLabel(title)
@@ -258,7 +411,8 @@ class TaskDialog(QDialog):
         if not self.steps:
             return self.done_all()
         prog, args, stdin = self.steps.pop(0)
-        self.log.appendPlainText(f"$ {prog} {' '.join(a for a in args)}\n")
+        shown = [a for a in args]
+        self.log.appendPlainText(f"$ {prog} {' '.join(shown)}\n")
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self.read_output)
@@ -295,8 +449,8 @@ class TaskDialog(QDialog):
 
     def done_all(self):
         self.bar.setRange(0, 100)
-        self.bar.setValue(100 if self.ok else self.bar.value())
         if self.ok:
+            self.bar.setValue(100)
             self.log.appendPlainText("\n✓ Finished.")
             if not self.label.text().startswith("VortexOS is installed"):
                 self.label.setText("Finished")
@@ -320,10 +474,9 @@ def user_step(*args):
 
 # ------------------------------------------------------------------ widgets
 def card(title, text=None):
-    f = QFrame()
-    f.setObjectName("card")
+    f = Glass(radius=20, edge=18, lens=0.16)
     lay = QVBoxLayout(f)
-    lay.setContentsMargins(18, 16, 18, 16)
+    lay.setContentsMargins(22, 18, 22, 18)
     t = QLabel(title)
     t.setObjectName("cardTitle")
     lay.addWidget(t)
@@ -339,17 +492,25 @@ def page(title, subtitle):
     outer = QScrollArea()
     outer.setWidgetResizable(True)
     outer.setFrameShape(QFrame.NoFrame)
+    outer.viewport().setAutoFillBackground(False)
+    # glass samples the fixed wallpaper, so repaint fully instead of blitting
+    outer.verticalScrollBar().valueChanged.connect(lambda _v: outer.viewport().update())
     w = QWidget()
+    w.setObjectName("pageBody")
     lay = QVBoxLayout(w)
-    lay.setContentsMargins(32, 28, 32, 28)
-    lay.setSpacing(14)
+    lay.setContentsMargins(8, 4, 18, 28)
+    lay.setSpacing(16)
+    hero = Glass(radius=20, edge=14, lens=0.12)
+    hl = QVBoxLayout(hero)
+    hl.setContentsMargins(22, 16, 22, 16)
     h = QLabel(title)
     h.setObjectName("h1")
     s = QLabel(subtitle)
     s.setObjectName("muted")
     s.setWordWrap(True)
-    lay.addWidget(h)
-    lay.addWidget(s)
+    hl.addWidget(h)
+    hl.addWidget(s)
+    lay.addWidget(hero)
     outer.setWidget(w)
     return outer, lay
 
@@ -360,7 +521,7 @@ def slider_row(lo, hi, value, suffix=""):
     sl.setRange(lo, hi)
     sl.setValue(value)
     lab = QLabel(f"{value}{suffix}")
-    lab.setMinimumWidth(42)
+    lab.setMinimumWidth(48)
     sl.valueChanged.connect(lambda v: lab.setText(f"{v}{suffix}"))
     row.addWidget(sl, 1)
     row.addWidget(lab)
@@ -371,7 +532,7 @@ def slider_row(lo, hi, value, suffix=""):
 class SetupWindow(QMainWindow):
     PAGES = [("welcome", "Welcome", "vortexos-logo"),
              ("appearance", "Appearance", "preferences-desktop-theme"),
-             ("dock", "Dock & Menu Bar", "preferences-desktop"),
+             ("dock", "Dock & Effects", "preferences-desktop"),
              ("apps", "App Support", "applications-other"),
              ("office", "Office", "applications-office"),
              ("install", "Install VortexOS", "drive-harddisk"),
@@ -384,35 +545,122 @@ class SetupWindow(QMainWindow):
         self.status = {}
         self.setWindowTitle("Vortex Setup")
         self.setWindowIcon(QIcon.fromTheme("vortexos-logo"))
-        self.resize(1040, 700)
 
-        root = QWidget()
-        h = QHBoxLayout(root)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(0)
+        self.backdrop = Backdrop()
+        self.setCentralWidget(self.backdrop)
+        outer = QHBoxLayout(self.backdrop)
+        outer.setContentsMargins(28, 28, 28, 28)
+        outer.setSpacing(22)
+
+        # sidebar
+        side = Glass(radius=28, edge=26, lens=0.20)
+        side.setFixedWidth(270)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(16, 22, 16, 18)
+        brand = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(QIcon.fromTheme("vortexos-logo").pixmap(40, 40))
+        name = QLabel("Vortex Setup")
+        name.setObjectName("brand")
+        brand.addWidget(logo)
+        brand.addWidget(name, 1)
+        sl.addLayout(brand)
+        sl.addSpacing(14)
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
-        self.nav.setFixedWidth(230)
         self.nav.setIconSize(QSize(22, 22))
+        sl.addWidget(self.nav, 1)
+        ver = QLabel(f"VortexOS · Setup {VERSION}")
+        ver.setObjectName("muted")
+        sl.addWidget(ver)
+        outer.addWidget(side)
+
+        # right column: header bar + pages
+        right = QVBoxLayout()
+        right.setSpacing(18)
+        header = Glass(radius=24, edge=18, lens=0.18)
+        header.setFixedHeight(68)
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(22, 10, 14, 10)
+        self.page_title = QLabel("")
+        self.page_title.setObjectName("h2")
+        hl.addWidget(self.page_title, 1)
+        # always-visible light/dark switch
+        self.mode_group = QButtonGroup(self)
+        pill = QFrame()
+        pill.setObjectName("pill")
+        pl = QHBoxLayout(pill)
+        pl.setContentsMargins(4, 4, 4, 4)
+        pl.setSpacing(4)
+        for i, (label, val) in enumerate((("☀  Light", "light"), ("☾  Dark", "dark"))):
+            b = QPushButton(label)
+            b.setCheckable(True)
+            b.setObjectName("seg")
+            b.setProperty("val", val)
+            b.setCursor(Qt.PointingHandCursor)
+            self.mode_group.addButton(b, i)
+            pl.addWidget(b)
+        self.mode_group.button(0 if self.s["mode"] == "light" else 1).setChecked(True)
+        self.mode_group.idClicked.connect(self.toggle_mode)
+        hl.addWidget(pill)
+        close = QPushButton("✕")
+        close.setObjectName("close")
+        close.setToolTip("Close Vortex Setup (Esc)")
+        close.setCursor(Qt.PointingHandCursor)
+        close.clicked.connect(self.close)
+        hl.addWidget(close)
+        right.addWidget(header)
+
         self.stack = QStackedWidget()
-        h.addWidget(self.nav)
-        h.addWidget(self.stack, 1)
-        self.setCentralWidget(root)
+        right.addWidget(self.stack, 1)
+        outer.addLayout(right, 1)
 
         self.page_index = {}
         for key, label, icon in self.PAGES:
             if key == "install" and not IS_LIVE:
                 label = "Installation"
-            item = QListWidgetItem(QIcon.fromTheme(icon), label)
-            self.nav.addItem(item)
+            self.nav.addItem(QListWidgetItem(QIcon.fromTheme(icon), label))
             self.page_index[key] = self.stack.count()
             self.stack.addWidget(getattr(self, f"build_{key}")())
         self.nav.currentRowChanged.connect(self.on_page)
+        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.close)
+        QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.close)
+
+        self.apply_app_theme()
         self.nav.setCurrentRow(self.page_index.get(start_page, 0))
+
+    # ------------------------------------------------------------ theming
+    def apply_app_theme(self):
+        mode = self.s["mode"]
+        t = THEME[mode]
+        accent = QColor(self.s["accent"])
+        pal = QPalette()
+        text = QColor(t["text"])
+        for role, col in ((QPalette.Window, t["base"]), (QPalette.Base, t["base"]),
+                          (QPalette.AlternateBase, t["base"]), (QPalette.Button, t["base"]),
+                          (QPalette.WindowText, text), (QPalette.Text, text), (QPalette.ButtonText, text),
+                          (QPalette.ToolTipText, text), (QPalette.ToolTipBase, t["base"]),
+                          (QPalette.Highlight, accent), (QPalette.HighlightedText, QColor("white")),
+                          (QPalette.PlaceholderText, QColor(t["muted"])), (QPalette.Link, accent)):
+            pal.setColor(role, col)
+        QApplication.instance().setPalette(pal)
+        QApplication.instance().setStyleSheet(style_sheet(mode, self.s["accent"]))
+        custom = self.s["wallpaper"] if self.s["wallpaper"] and Path(self.s["wallpaper"]).is_file() else None
+        self.backdrop.set_wallpaper(mode, custom)
+
+    def toggle_mode(self, idx):
+        mode = "light" if idx == 0 else "dark"
+        if mode == self.s["mode"]:
+            return
+        self.s["mode"] = mode
+        self.apply_app_theme()
+        save_profile(self.s)
+        QTimer.singleShot(30, lambda: self.busy(lambda: self.cz.mode(self.s)))
 
     def on_page(self, i):
         self.stack.setCurrentIndex(i)
-        if i == self.page_index["apps"] or i == self.page_index["office"]:
+        self.page_title.setText(self.nav.item(i).text())
+        if i in (self.page_index["apps"], self.page_index["office"]):
             QTimer.singleShot(50, self.refresh_status)
 
     def go(self, key):
@@ -421,16 +669,13 @@ class SetupWindow(QMainWindow):
     # ------------------------------------------------------------- welcome
     def build_welcome(self):
         w, lay = page("Welcome to VortexOS",
-                      "Linux, Windows and Android apps side by side on one glass desktop. "
-                      "Pick where to start. Everything here can be changed again later.")
-        logo = QLabel()
-        logo.setPixmap(QIcon.fromTheme("vortexos-logo").pixmap(96, 96))
-        lay.insertWidget(0, logo)
+                      "Linux, Windows and Android apps side by side on one liquid-glass desktop. "
+                      "Use the switch at the top right to flip between light and dark at any time.")
         grid = QGridLayout()
-        grid.setSpacing(14)
-        items = [("Make it yours", "Light or dark, accent colour, glass blur, transparency, fonts and wallpaper.",
+        grid.setSpacing(16)
+        items = [("Make it yours", "Accent colour, Liquid Glass strength, transparency, fonts and wallpaper.",
                   "appearance", "Customize"),
-                 ("Dock & menu bar", "Dock size, position and auto-hide, global menu, genie and wobbly effects.",
+                 ("Dock & effects", "Dock size, position and auto-hide; genie and wobbly window effects.",
                   "dock", "Arrange"),
                  ("Windows & Android apps", "Add Wine + Bottles for .exe programs and Waydroid for Android apps.",
                   "apps", "Add support"),
@@ -442,9 +687,11 @@ class SetupWindow(QMainWindow):
             f, cl = card(t, d)
             b = QPushButton(btn)
             b.setObjectName("primary" if key == "install" else "")
+            b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, k=key: self.go(k))
             cl.addStretch(1)
             cl.addWidget(b, alignment=Qt.AlignLeft)
+            f.setMinimumHeight(170)
             grid.addWidget(f, i // 2, i % 2)
         lay.addLayout(grid)
         lay.addStretch(1)
@@ -452,32 +699,19 @@ class SetupWindow(QMainWindow):
 
     # ---------------------------------------------------------- appearance
     def build_appearance(self):
-        w, lay = page("Appearance", "Colours, glass and type. Press Apply to see the changes. "
-                                    "Apps you open after applying pick up the new glass settings.")
+        w, lay = page("Appearance", "Colours, glass and type. Press Apply to update the desktop. "
+                                    "Apps you open afterwards pick up the new glass settings.")
         s = self.s
 
-        f, cl = card("Style")
-        row = QHBoxLayout()
-        self.mode_group = QButtonGroup(self)
-        for i, (label, val) in enumerate((("☀  Light", "light"), ("☾  Dark", "dark"))):
-            b = QPushButton(label)
-            b.setCheckable(True)
-            b.setObjectName("segment")
-            b.setChecked(s["mode"] == val)
-            b.setProperty("val", val)
-            self.mode_group.addButton(b, i)
-            row.addWidget(b)
-        row.addStretch(1)
-        cl.addLayout(row)
-        cl.addWidget(QLabel("Accent colour"))
+        f, cl = card("Accent colour")
         arow = QHBoxLayout()
         self.accent_btns = []
         for name, col in ACCENTS:
             b = QToolButton()
             b.setToolTip(name)
             b.setCheckable(True)
-            b.setFixedSize(30, 30)
-            b.setStyleSheet(f"QToolButton{{background:{col};border-radius:15px;border:2px solid transparent}}"
+            b.setFixedSize(34, 34)
+            b.setStyleSheet(f"QToolButton{{background:{col};border-radius:17px;border:2px solid transparent}}"
                             f"QToolButton:checked{{border:3px solid palette(text)}}")
             b.setChecked(col.lower() == s["accent"].lower())
             b.clicked.connect(lambda _=False, c=col: self.set_accent(c))
@@ -490,8 +724,15 @@ class SetupWindow(QMainWindow):
         cl.addLayout(arow)
         lay.addWidget(f)
 
-        f, cl = card("Liquid glass", "How strongly the desktop behind panels, menus and windows is blurred, "
-                                     "and how see-through windows and menus are.")
+        gl = glass_effect_installed()
+        f, cl = card("Liquid Glass",
+                     "Real refraction: the desktop behind the dock, menus and windows bends at their edges "
+                     "like light through glass." if gl else
+                     "The refraction effect isn't installed on this system, so panels use frosted blur instead.")
+        self.lg = QCheckBox("Liquid Glass refraction")
+        self.lg.setChecked(s["liquid_glass"] and gl)
+        self.lg.setEnabled(gl)
+        cl.addWidget(self.lg)
         form = QFormLayout()
         r, self.blur_sl = slider_row(0, 15, s["blur"])
         form.addRow("Blur strength", r)
@@ -502,9 +743,14 @@ class SetupWindow(QMainWindow):
         r, self.menu_tr_sl = slider_row(0, 60, s["menu_transparency"], "%")
         form.addRow("Menu transparency", r)
         cl.addLayout(form)
+        if gl:
+            tune = QPushButton("Fine-tune refraction…")
+            tune.clicked.connect(lambda: QProcess.startDetached("systemsettings", ["kcm_kwin_effects"]))
+            cl.addWidget(tune, alignment=Qt.AlignLeft)
         lay.addWidget(f)
 
-        f, cl = card("Wallpaper")
+        f, cl = card("Wallpaper", "Vortex Glass uses the purple swirl, with a light version for light mode "
+                                  "and a dark one for dark mode.")
         wr = QHBoxLayout()
         self.wall_combo = QComboBox()
         for name, path in self.find_wallpapers():
@@ -529,6 +775,7 @@ class SetupWindow(QMainWindow):
         fr.addWidget(self.font_size)
         form.addRow("Font", fr)
         self.icon_combo = QComboBox()
+        self.icon_combo.addItem("Automatic (follows light/dark)", "auto")
         for t in self.find_icon_themes():
             self.icon_combo.addItem(t, t)
         self.select_combo_data(self.icon_combo, s["icon_theme"], add_if_missing=True)
@@ -555,6 +802,7 @@ class SetupWindow(QMainWindow):
         self.s["accent"] = col
         for b, c in self.accent_btns:
             b.setChecked(c == col)
+        self.apply_app_theme()
 
     def pick_accent(self):
         c = QColorDialog.getColor(QColor(self.s["accent"]), self, "Accent colour")
@@ -610,8 +858,7 @@ class SetupWindow(QMainWindow):
             combo.setCurrentIndex(i)
 
     def collect_appearance(self):
-        b = self.mode_group.checkedButton()
-        self.s.update(mode=b.property("val") if b else "light",
+        self.s.update(liquid_glass=self.lg.isChecked() or not self.lg.isEnabled() and self.s["liquid_glass"],
                       blur=self.blur_sl.value(), noise=self.noise_sl.value(),
                       window_transparency=self.win_tr_sl.value(), menu_transparency=self.menu_tr_sl.value(),
                       wallpaper=self.wall_combo.currentData(), font=self.font_combo.currentFont().family(),
@@ -620,17 +867,19 @@ class SetupWindow(QMainWindow):
 
     def apply_appearance(self):
         self.collect_appearance()
+        self.apply_app_theme()
         self.busy(lambda: self.cz.appearance(self.s))
         save_profile(self.s)
 
     # ---------------------------------------------------------------- dock
     def build_dock(self):
-        w, lay = page("Dock & Menu Bar", "Arrange the dock and the menu bar, and choose window effects.")
+        w, lay = page("Dock & Effects", "VortexOS has no top bar: the menu, apps, system tray and clock all "
+                                        "live in one floating glass dock.")
         s = self.s
         f, cl = card("Dock")
         form = QFormLayout()
         self.dock_pos = QComboBox()
-        for label, val in (("Bottom", "bottom"), ("Left", "left"), ("Right", "right")):
+        for label, val in (("Bottom", "bottom"), ("Left", "left"), ("Right", "right"), ("Top", "top")):
             self.dock_pos.addItem(label, val)
         self.select_combo_data(self.dock_pos, s["dock_position"])
         form.addRow("Position", self.dock_pos)
@@ -642,16 +891,10 @@ class SetupWindow(QMainWindow):
             self.dock_hide.addItem(label, val)
         self.select_combo_data(self.dock_hide, s["dock_hiding"])
         form.addRow("Visibility", self.dock_hide)
-        self.dock_float = QCheckBox("Floating glass dock (gap from screen edge)")
+        self.dock_float = QCheckBox("Floating (gap from the screen edge)")
         self.dock_float.setChecked(s["dock_floating"])
         form.addRow("", self.dock_float)
         cl.addLayout(form)
-        lay.addWidget(f)
-
-        f, cl = card("Menu bar")
-        self.global_menu = QCheckBox("Show the active app's menus (File, Edit, View…) in the top menu bar")
-        self.global_menu.setChecked(s["global_menu"])
-        cl.addWidget(self.global_menu)
         lay.addWidget(f)
 
         f, cl = card("Effects")
@@ -664,7 +907,7 @@ class SetupWindow(QMainWindow):
         lay.addWidget(f)
 
         row = QHBoxLayout()
-        reset = QPushButton("Reset menu bar && dock")
+        reset = QPushButton("Reset dock")
         reset.clicked.connect(self.reset_layout)
         apply = QPushButton("Apply")
         apply.setObjectName("primary")
@@ -679,8 +922,7 @@ class SetupWindow(QMainWindow):
     def collect_dock(self):
         self.s.update(dock_position=self.dock_pos.currentData(), dock_size=self.dock_size.value(),
                       dock_hiding=self.dock_hide.currentData(), dock_floating=self.dock_float.isChecked(),
-                      global_menu=self.global_menu.isChecked(), genie=self.genie.isChecked(),
-                      wobbly=self.wobbly.isChecked())
+                      genie=self.genie.isChecked(), wobbly=self.wobbly.isChecked())
 
     def apply_dock(self):
         self.collect_dock()
@@ -688,8 +930,8 @@ class SetupWindow(QMainWindow):
         save_profile(self.s)
 
     def reset_layout(self):
-        if QMessageBox.question(self, "Reset layout",
-                                "Put the menu bar and dock back to the VortexOS default? "
+        if QMessageBox.question(self, "Reset dock",
+                                "Put the dock back to the VortexOS default? "
                                 "Widgets you added to panels will be removed.") == QMessageBox.Yes:
             self.busy(self.cz.reset_layout)
 
@@ -795,10 +1037,11 @@ class SetupWindow(QMainWindow):
 
         def show(key, ok, yes, no):
             if key in self.status:
-                self.status[key].setText(("✓ " + yes) if ok else ("○ " + no))
-                self.status[key].setProperty("ok", ok)
-                self.status[key].style().unpolish(self.status[key])
-                self.status[key].style().polish(self.status[key])
+                lab = self.status[key]
+                lab.setText(("✓ " + yes) if ok else ("○ " + no))
+                lab.setProperty("ok", ok)
+                lab.style().unpolish(lab)
+                lab.style().polish(lab)
 
         wine, bottles = have("wine"), flat("com.usebottles.bottles")
         show("windows", wine and bottles, "Installed",
@@ -810,7 +1053,7 @@ class SetupWindow(QMainWindow):
         if have("distrobox"):
             r = run(["distrobox", "list", "--no-color"], timeout=30)
             if r and r.returncode == 0:
-                names = [l.split("|")[1].strip() for l in r.stdout.splitlines()[1:] if "|" in l]
+                names = [ln.split("|")[1].strip() for ln in r.stdout.splitlines()[1:] if "|" in ln]
                 boxes = ", ".join(names)
         show("containers", bool(boxes), f"Containers: {boxes}", "No containers yet")
         r = run(["flatpak", "remotes"], timeout=20)
@@ -940,7 +1183,7 @@ class SetupWindow(QMainWindow):
     def list_locales():
         try:
             lines = Path("/usr/share/i18n/SUPPORTED").read_text().splitlines()
-            return sorted({l.split()[0] for l in lines if l.endswith("UTF-8")})
+            return sorted({ln.split()[0] for ln in lines if ln.endswith("UTF-8")})
         except OSError:
             return ["en_US.UTF-8"]
 
@@ -1018,10 +1261,6 @@ class SetupWindow(QMainWindow):
         row.addStretch(1)
         cl.addLayout(row)
         lay.addWidget(f)
-
-        about = QLabel(f"Vortex Setup {VERSION} · VortexOS is built on Arch Linux and KDE Plasma.")
-        about.setObjectName("muted")
-        lay.addWidget(about)
         lay.addStretch(1)
         return w
 
@@ -1054,6 +1293,8 @@ class SetupWindow(QMainWindow):
 
     def apply_all_and_rebuild(self):
         save_profile(self.s)
+        self.apply_app_theme()
+        self.mode_group.button(0 if self.s["mode"] == "light" else 1).setChecked(True)
         self.busy(lambda: self.cz.all(self.s))
         cur = self.nav.currentRow()
         for key in ("appearance", "dock"):
@@ -1074,31 +1315,62 @@ class SetupWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
 
 
-STYLE = """
-* { font-size: 10.5pt; }
-QLabel#h1 { font-size: 22pt; font-weight: 600; }
-QLabel#h2 { font-size: 13pt; font-weight: 600; }
-QLabel#cardTitle { font-size: 12pt; font-weight: 600; }
-QLabel#muted { color: palette(placeholder-text); }
-QLabel#status { color: palette(placeholder-text); }
-QLabel#status[ok="true"] { color: #22a447; }
-QFrame#card { background: palette(base); border: 1px solid rgba(128,128,128,0.18); border-radius: 14px; }
-QListWidget#nav { background: transparent; border: none; border-right: 1px solid rgba(128,128,128,0.18);
-                  padding: 14px 10px; outline: none; }
-QListWidget#nav::item { padding: 8px 10px; border-radius: 8px; margin: 1px 0; }
-QListWidget#nav::item:selected { background: palette(highlight); color: palette(highlighted-text); }
-QPushButton { padding: 6px 14px; border-radius: 8px; }
-QPushButton#primary { background: palette(highlight); color: palette(highlighted-text); border: none;
-                      font-weight: 600; padding: 7px 20px; }
-QPushButton#danger { background: #e5484d; color: white; border: none; font-weight: 600; padding: 7px 20px; }
-QPushButton#segment { padding: 8px 22px; }
-QPushButton#segment:checked { background: palette(highlight); color: palette(highlighted-text); }
+def style_sheet(mode, accent):
+    t = THEME[mode]
+    acc = QColor(accent)
+    acc_hover = acc.lighter(115).name()
+    return f"""
+* {{ font-size: 10.5pt; color: {t['text']}; }}
+QLabel#h1 {{ font-size: 24pt; font-weight: 700; }}
+QLabel#h2 {{ font-size: 15pt; font-weight: 600; }}
+QLabel#brand {{ font-size: 15pt; font-weight: 700; }}
+QLabel#cardTitle {{ font-size: 13pt; font-weight: 600; }}
+QLabel#muted, QLabel#status {{ color: {t['muted']}; }}
+QLabel#status[ok="true"] {{ color: {'#4ade80' if mode == 'dark' else '#15803d'}; }}
+QScrollArea, QWidget#pageBody, QStackedWidget {{ background: transparent; }}
+QListWidget#nav {{ background: transparent; border: none; outline: none; }}
+QListWidget#nav::item {{ padding: 10px 12px; border-radius: 12px; margin: 2px 0; }}
+QListWidget#nav::item:hover {{ background: {t['hover']}; }}
+QListWidget#nav::item:selected {{ background: {accent}; color: white; }}
+QPushButton {{ padding: 8px 16px; border-radius: 12px; background: {t['field']};
+              border: 1px solid {t['field_b']}; }}
+QPushButton:hover {{ background: {t['hover']}; border-color: {accent}; }}
+QPushButton#primary {{ background: {accent}; color: white; border: none; font-weight: 600; padding: 9px 26px; }}
+QPushButton#primary:hover {{ background: {acc_hover}; }}
+QPushButton#danger {{ background: #e5484d; color: white; border: none; font-weight: 600; padding: 9px 26px; }}
+QFrame#pill {{ background: {t['field']}; border: 1px solid {t['field_b']}; border-radius: 18px; }}
+QPushButton#seg {{ border: none; background: transparent; border-radius: 14px; padding: 7px 18px; }}
+QPushButton#seg:checked {{ background: {accent}; color: white; font-weight: 600; }}
+QPushButton#close {{ border-radius: 18px; min-width: 36px; max-width: 36px; min-height: 36px; max-height: 36px;
+                    padding: 0; font-size: 12pt; }}
+QPushButton#close:hover {{ background: #e5484d; color: white; border: none; }}
+QLineEdit, QComboBox, QSpinBox, QFontComboBox {{ background: {t['field']}; border: 1px solid {t['field_b']};
+              border-radius: 10px; padding: 6px 10px; }}
+QComboBox QAbstractItemView {{ background: {t['base'].name()}; selection-background-color: {accent}; }}
+QSlider::groove:horizontal {{ height: 6px; border-radius: 3px; background: {t['field_b']}; }}
+QSlider::sub-page:horizontal {{ height: 6px; border-radius: 3px; background: {accent}; }}
+QSlider::handle:horizontal {{ width: 20px; height: 20px; margin: -7px 0; border-radius: 10px;
+              background: white; border: 1px solid rgba(0,0,0,0.15); }}
+QCheckBox::indicator, QRadioButton::indicator {{ width: 18px; height: 18px; background: {t['field']};
+              border: 1.5px solid {t['muted']}; }}
+QCheckBox::indicator {{ border-radius: 6px; }}
+QRadioButton::indicator {{ border-radius: 10px; }}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked {{ background: {accent}; border-color: {accent}; }}
+QCheckBox::indicator:disabled {{ background: transparent; border-color: {t['field_b']}; }}
+QDialog, QMessageBox {{ background: {t['base'].name()}; }}
+QPlainTextEdit {{ background: {t['field']}; border-radius: 10px; }}
+QProgressBar {{ border-radius: 6px; background: {t['field_b']}; height: 12px; text-align: center; }}
+QProgressBar::chunk {{ border-radius: 6px; background: {accent}; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; }}
+QScrollBar::handle:vertical {{ background: {t['field_b']}; border-radius: 5px; min-height: 40px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
 """
 
 
 def ensure_layout_and_profile():
-    """First login: make sure the menu bar + dock exist, re-apply a carried-over profile."""
-    n = plasma_script('print(panels().filter(function(p){return p.location=="top"}).length)')
+    """First login: make sure the dock exists, re-apply a carried-over profile."""
+    n = plasma_script('var n=0;panels().forEach(function(p){p.widgets().forEach(function(w){'
+                      'if(w.type=="org.kde.plasma.icontasks")n++})});print(n)')
     if n is not None and str(n).strip() == "0":
         Customizer.reset_layout()
     if PROFILE_FILE.exists():
@@ -1110,13 +1382,14 @@ def main():
     ap.add_argument("--page", default="welcome", help="welcome|appearance|dock|apps|office|install|system")
     ap.add_argument("--welcome", action="store_true")
     ap.add_argument("--firstlogin", action="store_true")
+    ap.add_argument("--windowed", action="store_true", help="open in a window instead of full screen")
     ap.add_argument("--apply-profile", metavar="FILE", help="apply a profile without showing the window")
     args = ap.parse_args()
 
     app = QApplication(sys.argv)
     app.setApplicationName("Vortex Setup")
     app.setDesktopFileName("vortex-setup")
-    app.setStyleSheet(STYLE)
+    app.setStyle("Fusion")   # predictable base for the glass styling
 
     if args.apply_profile:
         s = dict(DEFAULTS)
@@ -1128,7 +1401,11 @@ def main():
     if args.firstlogin:
         ensure_layout_and_profile()
     win = SetupWindow("welcome" if args.welcome else args.page)
-    win.show()
+    if args.windowed:
+        win.resize(1200, 800)
+        win.show()
+    else:
+        win.showFullScreen()
     return app.exec()
 
 

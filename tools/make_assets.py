@@ -15,9 +15,9 @@ SHARE = AIR / "usr" / "share"
 LOGO = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <defs>
     <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7dd3fc"/>
-      <stop offset="0.5" stop-color="#818cf8"/>
-      <stop offset="1" stop-color="#c084fc"/>
+      <stop offset="0" stop-color="#c4b5fd"/>
+      <stop offset="0.5" stop-color="#8b5cf6"/>
+      <stop offset="1" stop-color="#5b21b6"/>
     </linearGradient>
     <linearGradient id="s" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
@@ -36,7 +36,7 @@ LOGO = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
 
 LAUNCHPAD = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0" stop-color="#94a3b8"/><stop offset="1" stop-color="#475569"/></linearGradient></defs>
+    <stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#4c1d95"/></linearGradient></defs>
   <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#g)"/>
   <g fill="#ffffff">
     {cells}
@@ -89,13 +89,35 @@ def wallpaper(w, h, dark):
     return Image.fromarray(img, "RGB")
 
 
+def wallpapers_from_source(src):
+    """Dark = the supplied image; light = the same swirl with lightness inverted
+    (white/lavender), keeping the purple hue."""
+    import cv2
+    im = Image.open(src).convert("RGB")
+    w, h = im.size
+    if w / h > 16 / 9:
+        cw = int(h * 16 / 9); im = im.crop(((w - cw) // 2, 0, (w - cw) // 2 + cw, h))
+    else:
+        ch = int(w * 9 / 16); im = im.crop((0, (h - ch) // 2, w, (h - ch) // 2 + ch))
+    dark = im.resize((3840, 2160), Image.LANCZOS).filter(ImageFilter.UnsharpMask(3, 60, 2))
+    hls = cv2.cvtColor(np.asarray(dark), cv2.COLOR_RGB2HLS).astype(np.float32)
+    hls[..., 1] = 255 - hls[..., 1] * 0.92
+    hls[..., 2] *= 0.85
+    light = Image.fromarray(cv2.cvtColor(np.clip(hls, 0, 255).astype(np.uint8), cv2.COLOR_HLS2RGB))
+    return light, dark
+
+
 def write_wallpapers():
     base = SHARE / "wallpapers/VortexGlass"
     (base / "contents/images").mkdir(parents=True, exist_ok=True)
     (base / "contents/images_dark").mkdir(parents=True, exist_ok=True)
-    for dark, sub in ((False, "images"), (True, "images_dark")):
-        im = wallpaper(1920, 1080, dark).resize((3840, 2160), Image.LANCZOS).filter(ImageFilter.GaussianBlur(2))
-        im.save(base / "contents" / sub / "3840x2160.jpg", quality=90, optimize=True)
+    src = ROOT / "branding/wallpaper-source.png"
+    if src.exists():
+        light, dark = wallpapers_from_source(src)
+    else:
+        light, dark = (wallpaper(1920, 1080, d).resize((3840, 2160), Image.LANCZOS) for d in (False, True))
+    for im, sub in ((light, "images"), (dark, "images_dark")):
+        im.save(base / "contents" / sub / "3840x2160.jpg", quality=90)
         im.resize((640, 360), Image.LANCZOS).save(base / "contents" / sub / "screenshot.jpg", quality=85)
     (base / "metadata.json").write_text("""{
     "KPlugin": {
@@ -109,10 +131,9 @@ def write_wallpapers():
     # Look-and-feel preview
     prev = SHARE / "plasma/look-and-feel/org.vortexos.glass/contents/previews"
     prev.mkdir(parents=True, exist_ok=True)
-    w = Image.open(base / "contents/images/screenshot.jpg").convert("RGBA")
+    w = Image.open(base / "contents/images_dark/screenshot.jpg").convert("RGBA")
     layer = Image.new("RGBA", w.size, (0, 0, 0, 0))
     dr = ImageDraw.Draw(layer)
-    dr.rectangle([0, 0, 640, 14], fill=(255, 255, 255, 150))
     dr.rounded_rectangle([200, 318, 440, 352], radius=12, fill=(255, 255, 255, 120))
     dr.rounded_rectangle([140, 60, 500, 280], radius=10, fill=(255, 255, 255, 170))
     for i, c in enumerate([(255, 95, 87), (254, 188, 46), (40, 200, 64)]):
@@ -123,7 +144,9 @@ def write_wallpapers():
 
 
 def write_splash():
-    im = wallpaper(640, 480, True)
+    src = SHARE / "wallpapers/VortexGlass/contents/images_dark/3840x2160.jpg"
+    im = Image.open(src).convert("RGB").resize((853, 480), Image.LANCZOS).crop((106, 0, 746, 480)) \
+        if src.exists() else wallpaper(640, 480, True)
     dr = ImageDraw.Draw(im)
     try:
         font = ImageFont.truetype("DejaVuSans-Bold.ttf", 40)
@@ -311,8 +334,8 @@ if __name__ == "__main__":
     write_wallpapers()
     write_splash()
     # (fill, alpha, highlight, shadow)
-    write_aurorae("VortexGlass", ("#f7f8fb", 0.78, 0.7, 0.22), ("#eef0f4", 0.62, 0.5, 0.12),
-                  "#1d1d1f", "#8a8a8e", "#cfd0d4")
-    write_aurorae("VortexGlassDark", ("#26272d", 0.80, 0.18, 0.40), ("#1d1e22", 0.66, 0.10, 0.25),
-                  "#f2f2f7", "#8e8e93", "#4a4b50")
+    write_aurorae("VortexGlass", ("#ffffff", 0.66, 0.85, 0.22), ("#faf8ff", 0.50, 0.6, 0.12),
+                  "#1e1530", "#8b84a0", "#d9d2ea")
+    write_aurorae("VortexGlassDark", ("#0c0914", 0.62, 0.22, 0.45), ("#0a0810", 0.48, 0.12, 0.28),
+                  "#f3eeff", "#8e86a6", "#3b3350")
     print("assets written")

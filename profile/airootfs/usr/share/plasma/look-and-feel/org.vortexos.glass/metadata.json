@@ -3,7 +3,7 @@
     "KPlugin": {
         "Authors": [{ "Name": "VortexOS" }],
         "Category": "",
-        "Description": "Menu bar on top, floating glass dock, traffic-light windows",
+        "Description": "Floating liquid-glass dock, traffic-light windows, black or white + purple",
         "Id": "org.vortexos.glass",
         "License": "GPL-2.0-or-later",
         "Name": "Vortex Glass",
