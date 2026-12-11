@@ -11,3 +11,6 @@ GitHub limits files to 2 GB, so the ISO is split into **2 parts**. Download **bo
 4. To install, double-click **Install VortexOS** on the live desktop. ⚠️ This erases the chosen disk.
 
 The full guide is in the [README](https://github.com/vortex624/vortexos#readme).
+
+## Already on Windows?
+Download **VortexOS-for-Windows.zip**, unzip it and double-click **Install-On-This-PC.cmd** to get the VortexOS look, the Liquid Glass dock and Vortex Setup on your current Windows 11. To build a VortexOS for Windows installer from Microsoft's official ISO, see `windows/README.md`.

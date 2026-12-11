@@ -58,6 +58,14 @@ Android apps need Intel or AMD graphics (not NVIDIA).
 
 ---
 
+## 🪟 VortexOS for Windows
+Want to keep Windows, with real Microsoft Office and every Windows app, but have the VortexOS look?
+Download **VortexOS-for-Windows.zip** from the [latest release](https://github.com/vortex624/vortexos/releases/latest)
+and double-click **Install-On-This-PC.cmd**, or build a VortexOS for Windows installer from Microsoft's official ISO.
+Details are in **[windows/README.md](windows/README.md)**.
+
+---
+
 ## Build the ISO yourself (for developers)
 
 ### 1. Get the bootable ISO

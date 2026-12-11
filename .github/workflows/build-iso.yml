@@ -49,8 +49,9 @@ jobs:
           cd out
           ISO=$(ls vortexos-*.iso)
           sudo 7z a -mx0 -v1900m "${ISO%.iso}.7z" "$ISO"
+          ( cd .. && zip -qr out/VortexOS-for-Windows.zip windows ) || sudo bash -c 'cd .. && zip -qr out/VortexOS-for-Windows.zip windows'
           TAG="v$(date -u +%Y.%m.%d)-${{ github.run_number }}"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --latest \
             --title "VortexOS $(date -u +%Y.%m.%d) (build ${{ github.run_number }})" \
             --notes-file ../RELEASE_NOTES.md \
-            "${ISO%.iso}".7z.* "$ISO.sha256"
+            "${ISO%.iso}".7z.* "$ISO.sha256" VortexOS-for-Windows.zip
