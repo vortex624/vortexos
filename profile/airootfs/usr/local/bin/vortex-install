@@ -170,7 +170,8 @@ else
             die "Windows can only give $(( (SIZE - MINB) / GIB - 10 )) GB. Choose a smaller size or free up space in Windows."
         fi
         NEWSEC=$(( NEWB / SS / 2048 * 2048 ))          # keep the partition 1 MiB aligned
-        FSB=$(( NEWSEC * SS - 32 * 1048576 ))          # filesystem slightly smaller than its partition
+        FSB=$(( NEWSEC * SS ))                         # NTFS fills the new partition exactly, so its
+                                                       # backup boot sector lands on the last sector (as Windows expects)
         progress 5 "Shrinking Windows by $SHRINK_GB GB (don't turn off the computer)"
         ntfsresize --no-action --no-progress-bar --size "$FSB" "$WINP" >/dev/null || die "Windows drive resize test failed."
         echo y | ntfsresize --no-progress-bar --size "$FSB" "$WINP"
