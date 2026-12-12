@@ -42,9 +42,9 @@ if [[ -f "$PROFILE/airootfs/etc/mkinitcpio.d/linux.preset" ]]; then
     mv "$PROFILE/airootfs/etc/mkinitcpio.d/linux.preset" "$PROFILE/airootfs/etc/mkinitcpio.d/linux-zen.preset"
 fi
 
-# --- AUR: real Liquid Glass (refraction) KWin effect ------------------------
-# Built here and served to mkarchiso from a local repo. If it fails to build
-# (e.g. a brand-new KWin), the ISO falls back to KWin's stock blur.
+# --- AUR packages: Liquid Glass KWin effect + WinBoat (Windows Engine) -------
+# Built here and served to mkarchiso from a local repo. If one fails to build
+# the ISO still builds without it (Liquid Glass falls back to stock blur).
 build_aur() {
     local pkg="$1" dir="/tmp/aur-$1"
     pacman -S --needed --noconfirm base-devel git sudo >/dev/null
@@ -58,15 +58,23 @@ build_aur() {
 LOCALREPO="$WORK/localrepo"
 mkdir -p "$LOCALREPO"
 GLASS=0
-log "Building Liquid Glass effect (kwin-effects-glass) from the AUR"
-if build_aur kwin-effects-glass-git; then
+BUILT=()
+for pkg in kwin-effects-glass-git winboat-bin; do
+    log "Building $pkg from the AUR"
+    if build_aur "$pkg"; then
+        BUILT+=("$pkg")
+        [[ $pkg == kwin-effects-glass-git ]] && GLASS=1
+    else
+        warn "$pkg failed to build - VortexOS will ship without it"
+    fi
+done
+rm -f "$LOCALREPO"/*-debug-*.pkg.tar.zst
+if (( ${#BUILT[@]} )); then
     repo-add "$LOCALREPO/vortex-local.db.tar.gz" "$LOCALREPO"/*.pkg.tar.zst
     printf '\n[vortex-local]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$LOCALREPO" >> "$PROFILE/pacman.conf"
-    echo kwin-effects-glass-git >> "$PROFILE/packages.x86_64"
-    GLASS=1
-else
-    warn "kwin-effects-glass failed to build - using stock blur instead"
+    printf '%s\n' "${BUILT[@]}" >> "$PROFILE/packages.x86_64"
 fi
+[[ $GLASS == 1 ]] || warn "Liquid Glass effect unavailable - using stock blur instead"
 
 # --- packages ---------------------------------------------------------------
 log "Adding VortexOS packages"

@@ -5,6 +5,14 @@
 #   echo 'secret' | sudo vortex-install --disk /dev/sda --user alex \
 #        --fullname "Alex" --hostname vortex --timezone Asia/Kolkata \
 #        --locale en_US.UTF-8 --keymap us --fs btrfs [--copy-config-from /home/live]
+#        [--mode erase|alongside|freespace] [--shrink-gb 60]
+#
+#   Modes:  erase      wipe the whole disk (default)
+#           alongside  shrink the Windows (NTFS) partition by --shrink-gb and
+#                      install in the freed space; Windows stays bootable
+#           freespace  install into the largest unallocated space on the disk
+#
+#   sudo vortex-install --probe --disk /dev/sda    prints what's on a disk as JSON
 #
 # The user's password is read from the first line of standard input.
 # Progress lines look like:  ##PROGRESS <percent> <message>
@@ -12,6 +20,11 @@ set -Eeuo pipefail
 
 DISK="" USERNAME="" FULLNAME="" HOSTNAME_="vortexos" TIMEZONE="UTC"
 LOCALE="en_US.UTF-8" KEYMAP="us" FS="btrfs" COPY_FROM="" SWAP="zram"
+MODE="erase" SHRINK_GB=0 PROBE=0 PARTITION_ONLY=0
+MIN_ROOT_GB=25
+ESP_GUID="c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+BIOSBOOT_GUID="21686148-6449-6e6f-744e-656564454649"
+GIB=1073741824
 MNT=/mnt/vortex-target
 
 progress() { echo "##PROGRESS $1 $2"; }
@@ -30,6 +43,10 @@ while [[ $# -gt 0 ]]; do
         --fs) FS="$2"; shift 2;;
         --copy-config-from) COPY_FROM="$2"; shift 2;;
         --no-swap) SWAP="none"; shift;;
+        --mode) MODE="$2"; shift 2;;
+        --shrink-gb) SHRINK_GB="$2"; shift 2;;
+        --probe) PROBE=1; shift;;
+        --partition-only) PARTITION_ONLY=1; shift;;   # used by the CI installer test
         *) die "unknown option $1";;
     esac
 done
@@ -37,12 +54,67 @@ done
 FULLNAME="${FULLNAME//[\"\$\`\\]/}"
 [[ $EUID -eq 0 ]] || die "must run as root"
 [[ -b "$DISK" ]] || die "not a block device: $DISK"
+
+# ------------------------------------------------------------- disk helpers
+SS=$(blockdev --getss "$DISK")                          # logical sector size
+parts() { lsblk -lnpo NAME,TYPE "$DISK" | awk '$2=="part"{print $1}'; }
+partnum() { cat "/sys/class/block/$(basename "$1")/partition"; }
+fstype() { blkid -p -o value -s TYPE "$1" 2>/dev/null || true; }
+ptype() { lsblk -dno PARTTYPE "$1" 2>/dev/null | tr 'A-Z' 'a-z'; }
+label() { sfdisk -d "$DISK" 2>/dev/null | awk '/^label:/{print $2}'; }
+largest_free() {   # -> "start sectors" of the biggest unallocated region
+    sfdisk --list-free "$DISK" 2>/dev/null |
+        awk '$1 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { if ($3 > max) { max = $3; st = $1 } } END { if (max) print st, max }'
+}
+find_esp() { local p; for p in $(parts); do [[ "$(ptype "$p")" == "$ESP_GUID" ]] && { echo "$p"; return; }; done; return 0; }
+windows_part() {   # largest NTFS partition
+    local best="" bs=0 p sz
+    for p in $(parts); do
+        [[ "$(fstype "$p")" == ntfs ]] || continue
+        sz=$(blockdev --getsize64 "$p")
+        if (( sz > bs )); then best=$p; bs=$sz; fi
+    done
+    echo "$best"
+}
+ntfs_min_bytes() { # smallest size the NTFS filesystem can shrink to; fails if not resizable
+    local out
+    out=$(ntfsresize --info --no-progress-bar "$1" 2>&1) || { echo "$out" >&2; return 1; }
+    grep -oE 'resize at [0-9]+ bytes' <<<"$out" | grep -oE '[0-9]+' | head -n1
+}
+
+probe() {
+    local lab free_st=0 free_sec=0 esp win bl=false winsz=0 winmin=null reason="" p m
+    lab=$(label)
+    read -r free_st free_sec < <(largest_free) || true
+    esp=$(find_esp)
+    for p in $(parts); do [[ "$(fstype "$p")" == BitLocker ]] && bl=true; done
+    win=$(windows_part)
+    if [[ -n "$win" ]]; then
+        winsz=$(blockdev --getsize64 "$win")
+        if m=$(ntfs_min_bytes "$win" 2>/tmp/vortex-ntfs.err); then
+            winmin=$(( m / GIB + 1 ))
+        elif grep -iqE 'hibernat|fast restart|unclean|metadata kept' /tmp/vortex-ntfs.err; then
+            reason="Windows was not fully shut down (Fast Startup or hibernation). Start Windows, turn off Fast Startup, then shut down fully."
+        else
+            reason="The Windows drive can't be resized right now. In Windows run chkdsk C: /f, then shut down fully."
+        fi
+    fi
+    printf '{"label":"%s","uefi":%s,"size_gb":%d,"free_gb":%d,"esp":"%s","bitlocker":%s,' \
+        "${lab:-none}" "$([[ -d /sys/firmware/efi/efivars ]] && echo true || echo false)" \
+        $(( $(blockdev --getsize64 "$DISK") / GIB )) $(( ${free_sec:-0} * SS / GIB )) "$esp" "$bl"
+    printf '"windows":"%s","windows_gb":%d,"windows_min_gb":%s,"resize_problem":"%s"}\n' \
+        "$win" $(( winsz / GIB )) "$winmin" "$reason"
+}
+if [[ $PROBE == 1 ]]; then probe; exit 0; fi
+[[ "$MODE" =~ ^(erase|alongside|freespace)$ ]] || die "mode must be erase, alongside or freespace"
+if [[ $PARTITION_ONLY == 0 ]]; then
 [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid username"
 [[ "$HOSTNAME_" =~ ^[A-Za-z0-9-]{1,63}$ ]] || die "invalid hostname"
 [[ "$FS" == btrfs || "$FS" == ext4 ]] || die "filesystem must be btrfs or ext4"
 [[ -e "/usr/share/zoneinfo/$TIMEZONE" ]] || die "unknown timezone $TIMEZONE"
 IFS= read -r PASSWORD || true
 [[ -n "${PASSWORD:-}" ]] || die "no password given on stdin"
+fi
 
 # Never install over the medium we booted from.
 BOOTSRC="$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)"
@@ -52,33 +124,100 @@ if [[ -n "$BOOTSRC" ]]; then
 fi
 
 UEFI=0; [[ -d /sys/firmware/efi/efivars ]] && UEFI=1
+[[ -n "${VORTEX_FORCE_UEFI:-}" ]] && UEFI=$VORTEX_FORCE_UEFI    # for the CI installer test
 
 # ---------------------------------------------------------------- partition
 progress 2 "Preparing $DISK"
 umount -R "$MNT" 2>/dev/null || true
 swapoff -a 2>/dev/null || true
 for p in $(lsblk -lnpo NAME "$DISK" | tail -n +2); do umount "$p" 2>/dev/null || true; done
-wipefs -af "$DISK"
+reread() { partprobe "$DISK" 2>/dev/null || blockdev --rereadpt "$DISK" 2>/dev/null || true; udevadm settle 2>/dev/null || sleep 2; }
+ESP="" NEW_ESP=0 ROOT="" BOOTLOADER="systemd-boot"
 
-progress 5 "Partitioning ($([[ $UEFI == 1 ]] && echo UEFI || echo BIOS))"
-if [[ $UEFI == 1 ]]; then
-    sfdisk --wipe always --label gpt "$DISK" <<'EOF'
-size=1GiB, type=uefi, name=VORTEX_EFI
-type=linux, name=VORTEX_ROOT
-EOF
+if [[ "$MODE" == erase ]]; then
+    wipefs -af "$DISK"
+    progress 5 "Partitioning ($([[ $UEFI == 1 ]] && echo UEFI || echo BIOS))"
+    if [[ $UEFI == 1 ]]; then
+        printf 'size=1GiB, type=uefi, name=VORTEX_EFI\ntype=linux, name=VORTEX_ROOT\n' |
+            sfdisk --wipe always --label gpt "$DISK"
+    else
+        printf 'size=1MiB, type=%s, name=BIOS_BOOT\ntype=linux, name=VORTEX_ROOT\n' "$BIOSBOOT_GUID" |
+            sfdisk --wipe always --label gpt "$DISK"
+        BOOTLOADER="grub"
+    fi
+    reread
+    mapfile -t PARTS < <(parts)
+    if [[ $UEFI == 1 ]]; then ESP="${PARTS[0]}"; NEW_ESP=1; fi
+    ROOT="${PARTS[1]}"
 else
-    sfdisk --wipe always --label gpt "$DISK" <<'EOF'
-size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name=BIOS_BOOT
-type=linux, name=VORTEX_ROOT
-EOF
+    # GRUB lives with the kernel on our own partition and boots Windows too;
+    # Windows' shared EFI partition is often only 100 MB.
+    BOOTLOADER="grub"
+    if [[ "$MODE" == alongside ]]; then
+        for p in $(parts); do
+            [[ "$(fstype "$p")" == BitLocker ]] && \
+                die "BitLocker is on. In Windows, turn off BitLocker for drive C: (Settings > Privacy & security > Device encryption), then try again."
+        done
+        WINP=$(windows_part)
+        [[ -n "$WINP" ]] || die "No Windows (NTFS) partition found on $DISK."
+        (( SHRINK_GB >= MIN_ROOT_GB )) || die "Give VortexOS at least $MIN_ROOT_GB GB."
+        progress 4 "Checking the Windows drive"
+        SIZE=$(blockdev --getsize64 "$WINP")
+        MINB=$(ntfs_min_bytes "$WINP") || \
+            die "The Windows drive can't be resized. Start Windows, turn off Fast Startup, run chkdsk C: /f, shut down fully, then try again."
+        NEWB=$(( SIZE - SHRINK_GB * GIB ))
+        if (( NEWB < MINB + 10 * GIB )); then
+            die "Windows can only give $(( (SIZE - MINB) / GIB - 10 )) GB. Choose a smaller size or free up space in Windows."
+        fi
+        NEWSEC=$(( NEWB / SS / 2048 * 2048 ))          # keep the partition 1 MiB aligned
+        FSB=$(( NEWSEC * SS - 32 * 1048576 ))          # filesystem slightly smaller than its partition
+        progress 5 "Shrinking Windows by $SHRINK_GB GB (don't turn off the computer)"
+        ntfsresize --no-action --no-progress-bar --size "$FSB" "$WINP" >/dev/null || die "Windows drive resize test failed."
+        echo y | ntfsresize --no-progress-bar --size "$FSB" "$WINP"
+        echo ", $NEWSEC" | sfdisk --no-reread --no-tell-kernel -N "$(partnum "$WINP")" "$DISK"
+        reread
+    fi
+
+    progress 6 "Creating VortexOS partitions in the free space"
+    FST="" FSEC=""
+    read -r FST FSEC < <(largest_free) || true
+    [[ -n "$FST" ]] || die "No unallocated space found on $DISK."
+    (( FSEC * SS >= MIN_ROOT_GB * GIB )) || die "Only $(( FSEC * SS / GIB )) GB is free; VortexOS needs $MIN_ROOT_GB GB."
+    FST=$(( (FST + 2047) / 2048 * 2048 ))
+    LAB=$(label)
+    BEFORE=$(parts)
+    if [[ $UEFI == 1 ]]; then
+        ESP=$(find_esp)
+        if [[ -z "$ESP" ]]; then
+            ESPSEC=$(( GIB / SS ))
+            echo "start=$FST, size=$ESPSEC, type=uefi" | sfdisk --append --no-reread --no-tell-kernel "$DISK"
+            FST=$(( FST + ESPSEC )); NEW_ESP=1
+        fi
+    elif [[ "$LAB" == gpt ]]; then
+        echo "start=$FST, size=2048, type=$BIOSBOOT_GUID" | sfdisk --append --no-reread --no-tell-kernel "$DISK"
+        FST=$(( FST + 2048 ))
+    fi
+    echo "start=$FST, type=linux" | sfdisk --append --no-reread --no-tell-kernel "$DISK" || \
+        die "Couldn't add a partition (an MBR disk can only hold 4 primary partitions)."
+    reread
+    NEWP=$(comm -13 <(echo "$BEFORE" | sort) <(parts | sort))
+    for p in $NEWP; do
+        case "$(ptype "$p")" in
+            "$ESP_GUID") ESP=$p ;;
+            "$BIOSBOOT_GUID") ;;
+            *) ROOT=$p ;;
+        esac
+    done
+    [[ -n "$ROOT" ]] || die "Couldn't find the new VortexOS partition."
 fi
-partprobe "$DISK" 2>/dev/null || true
-udevadm settle
-mapfile -t PARTS < <(lsblk -lnpo NAME,TYPE "$DISK" | awk '$2=="part"{print $1}')
-FIRST="${PARTS[0]}"; ROOT="${PARTS[1]}"
+
+if [[ $PARTITION_ONLY == 1 ]]; then
+    echo "ROOT=$ROOT ESP=$ESP NEW_ESP=$NEW_ESP BOOTLOADER=$BOOTLOADER"
+    exit 0
+fi
 
 progress 8 "Creating filesystems"
-if [[ $UEFI == 1 ]]; then mkfs.fat -F32 -n VORTEX_EFI "$FIRST"; fi
+if [[ $NEW_ESP == 1 ]]; then mkfs.fat -F32 -n VORTEX_EFI "$ESP"; fi
 mkdir -p "$MNT"
 if [[ "$FS" == btrfs ]]; then
     mkfs.btrfs -f -L VortexOS "$ROOT"
@@ -96,7 +235,10 @@ else
     mkfs.ext4 -F -L VortexOS "$ROOT"
     mount "$ROOT" "$MNT"
 fi
-if [[ $UEFI == 1 ]]; then mkdir -p "$MNT/boot"; mount "$FIRST" "$MNT/boot"; fi
+if [[ $UEFI == 1 ]]; then
+    if [[ "$BOOTLOADER" == systemd-boot ]]; then ESPMNT="$MNT/boot"; else ESPMNT="$MNT/boot/efi"; fi
+    mkdir -p "$ESPMNT"; mount "$ESP" "$ESPMNT"
+fi
 
 # --------------------------------------------------------------------- copy
 progress 12 "Copying VortexOS to disk (several minutes)"
@@ -218,7 +360,7 @@ progress 85 "Building initramfs"
 arch-chroot "$MNT" mkinitcpio -P
 
 progress 92 "Installing bootloader"
-if [[ $UEFI == 1 ]]; then
+if [[ "$BOOTLOADER" == systemd-boot ]]; then
     arch-chroot "$MNT" bootctl install --esp-path=/boot
     mkdir -p "$MNT/boot/loader/entries"
     printf 'default vortexos.conf\ntimeout 3\nconsole-mode max\neditor no\n' > "$MNT/boot/loader/loader.conf"
@@ -235,9 +377,33 @@ initrd  /initramfs-linux-zen-fallback.img
 options $KOPTS
 EOF
 else
-    sed -i 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR="VortexOS"/' "$MNT/etc/default/grub"
-    sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3"/' "$MNT/etc/default/grub"
-    arch-chroot "$MNT" grub-install --target=i386-pc "$DISK"
+    G="$MNT/etc/default/grub"
+    sed -i 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR="VortexOS"/' "$G"
+    sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3"/' "$G"
+    sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=5/' "$G"
+    if [[ $UEFI == 1 ]]; then
+        arch-chroot "$MNT" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=VortexOS --recheck
+        if [[ -f "$MNT/boot/efi/EFI/Microsoft/Boot/bootmgfw.efi" ]]; then
+            ESPUUID=$(blkid -s UUID -o value "$ESP")
+            {
+                echo '#!/bin/sh'
+                echo "cat <<'MENU'"
+                echo 'menuentry "Windows" --class windows {'
+                echo '    insmod part_gpt'
+                echo '    insmod fat'
+                echo "    search --no-floppy --fs-uuid --set=root $ESPUUID"
+                echo '    chainloader /EFI/Microsoft/Boot/bootmgfw.efi'
+                echo '}'
+                echo 'MENU'
+            } > "$MNT/etc/grub.d/41_windows"
+            chmod 755 "$MNT/etc/grub.d/41_windows"
+        fi
+    else
+        # BIOS: let os-prober find Windows' boot manager
+        sed -i '/GRUB_DISABLE_OS_PROBER/d' "$G"
+        echo 'GRUB_DISABLE_OS_PROBER=false' >> "$G"
+        arch-chroot "$MNT" grub-install --target=i386-pc "$DISK"
+    fi
     arch-chroot "$MNT" grub-mkconfig -o /boot/grub/grub.cfg
 fi
 

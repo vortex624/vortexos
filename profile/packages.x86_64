@@ -49,6 +49,14 @@ grub
 efibootmgr
 dosfstools
 btrfs-progs
+ntfs-3g
+os-prober
+parted
+
+# Windows Engine (WinBoat runs a real Windows in a container; apps open as windows)
+docker
+docker-compose
+freerdp
 
 # Linux app layers
 flatpak

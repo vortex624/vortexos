@@ -681,8 +681,8 @@ class SetupWindow(QMainWindow):
                   "apps", "Add support"),
                  ("Office", "Microsoft 365 web apps, ONLYOFFICE or LibreOffice.", "office", "Choose")]
         if IS_LIVE:
-            items.insert(0, ("Install VortexOS", "You are running the live system. Install it to your disk "
-                             "when you're ready; your customizations come with you.", "install", "Install…"))
+            items.insert(0, ("Install VortexOS", "You are running the live system. Install it next to Windows "
+                             "or on its own disk; your customizations come with you.", "install", "Install…"))
         for i, (t, d, key, btn) in enumerate(items):
             f, cl = card(t, d)
             b = QPushButton(btn)
@@ -960,6 +960,16 @@ class SetupWindow(QMainWindow):
             "tidy environment and installs common runtimes for you. Most desktop programs and many games "
             "work; programs with kernel anti-cheat or drivers do not.", [b])
 
+        b1 = QPushButton("Set up")
+        b1.clicked.connect(lambda: self.run_tasks("Windows Engine", [root_step("windows-engine")]))
+        b2 = QPushButton("Open WinBoat")
+        b2.clicked.connect(lambda: QProcess.startDetached("winboat", []))
+        add("engine", "Windows Engine — for apps Wine can't run",
+            "Runs a real, hidden copy of Windows in the background (WinBoat). Heavy Windows programs such as "
+            "Adobe apps or Office desktop then open in their own windows on this desktop, next to Linux and "
+            "Android apps. Needs virtualization turned on in the BIOS, 8 GB RAM recommended, 32 GB of disk "
+            "space and a Windows licence. Windows itself is downloaded from Microsoft during setup.", [b1, b2])
+
         self.gapps = QCheckBox("Include Google Play")
         b = QPushButton("Install")
         b.clicked.connect(lambda: self.run_tasks(
@@ -1046,6 +1056,16 @@ class SetupWindow(QMainWindow):
         wine, bottles = have("wine"), flat("com.usebottles.bottles")
         show("windows", wine and bottles, "Installed",
              "Wine installed, Bottles not yet" if wine else "Not installed")
+        kvm = Path("/dev/kvm").exists()
+        wb = have("winboat")
+        grp = run(["id", "-nG"])
+        in_docker = bool(grp and "docker" in grp.stdout.split())
+        if not kvm:
+            show("engine", False, "", "Virtualization is off: enable VT-x / AMD-V in your BIOS first")
+        elif not wb:
+            show("engine", False, "", "WinBoat isn't installed")
+        else:
+            show("engine", in_docker, "Ready: open WinBoat", "Not set up yet")
         wd = have("waydroid")
         show("android", wd and Path("/var/lib/waydroid/images").is_dir(), "Ready",
              "Installed, Android not downloaded yet" if wd else "Not installed")
@@ -1080,8 +1100,8 @@ class SetupWindow(QMainWindow):
             lay.addStretch(1)
             return w
 
-        w, lay = page("Install VortexOS", "Installs VortexOS to a whole disk. Everything on the chosen disk "
-                                          "is erased. Takes about 10–20 minutes.")
+        w, lay = page("Install VortexOS", "Install next to Windows (choose which one at startup), into free "
+                                          "space, or over a whole disk. Takes about 10–20 minutes.")
         f, cl = card("Disk")
         form = QFormLayout()
         self.disk = QComboBox()
@@ -1092,12 +1112,41 @@ class SetupWindow(QMainWindow):
         dr.addWidget(self.disk, 1)
         dr.addWidget(rb)
         form.addRow("Install on", dr)
+        self.disk.currentIndexChanged.connect(lambda _i: QTimer.singleShot(50, self.probe_disk))
         self.fs = QComboBox()
         self.fs.addItem("Btrfs — compressed, snapshot-ready (recommended)", "btrfs")
         self.fs.addItem("ext4 — classic", "ext4")
         form.addRow("Filesystem", self.fs)
         cl.addLayout(form)
         lay.addWidget(f)
+
+        f, cl = card("Installation type")
+        self.mode_btns = QButtonGroup(self)
+        self.rb_along = QRadioButton("Install alongside Windows: keep Windows and choose at startup")
+        self.rb_free = QRadioButton("Use free (unallocated) space on this disk")
+        self.rb_erase = QRadioButton("Erase the whole disk and install VortexOS")
+        for i, rb in enumerate((self.rb_along, self.rb_free, self.rb_erase)):
+            self.mode_btns.addButton(rb, i)
+            cl.addWidget(rb)
+        srow = QHBoxLayout()
+        self.shrink_lab = QLabel("Space for VortexOS")
+        self.shrink_sl = QSlider(Qt.Horizontal)
+        self.shrink_sl.setRange(25, 100)
+        self.shrink_sl.setValue(60)
+        self.shrink_val = QLabel("60 GB")
+        self.shrink_val.setMinimumWidth(170)
+        self.shrink_sl.valueChanged.connect(self.update_shrink_label)
+        srow.addWidget(self.shrink_lab)
+        srow.addWidget(self.shrink_sl, 1)
+        srow.addWidget(self.shrink_val)
+        cl.addLayout(srow)
+        self.disk_info = QLabel("Checking the disk…")
+        self.disk_info.setWordWrap(True)
+        self.disk_info.setObjectName("muted")
+        cl.addWidget(self.disk_info)
+        self.mode_btns.idClicked.connect(lambda _i: self.update_mode_ui())
+        lay.addWidget(f)
+        self.probe = {}
 
         f, cl = card("You")
         form = QFormLayout()
@@ -1139,7 +1188,9 @@ class SetupWindow(QMainWindow):
         b = QPushButton("Erase disk and install")
         b.setObjectName("danger")
         b.clicked.connect(self.start_install)
+        self.install_btn = b
         lay.addWidget(b, alignment=Qt.AlignRight)
+        QTimer.singleShot(300, self.probe_disk)
         lay.addStretch(1)
         return w
 
@@ -1168,6 +1219,76 @@ class SetupWindow(QMainWindow):
             self.disk.addItem(label, d["path"] if size >= 20e9 else None)
         if self.disk.count() == 0:
             self.disk.addItem("No suitable disk found", None)
+
+    def probe_disk(self):
+        disk = self.disk.currentData() if hasattr(self, "disk") else None
+        self.probe = {}
+        if disk:
+            r = run(["sudo", "-n", INSTALLER, "--probe", "--disk", disk], timeout=60)
+            try:
+                self.probe = json.loads(r.stdout.strip().splitlines()[-1]) if r and r.returncode == 0 else {}
+            except (ValueError, IndexError):
+                self.probe = {}
+        pr = self.probe
+        win_ok = bool(pr.get("windows")) and not pr.get("bitlocker") and pr.get("windows_min_gb") is not None
+        can_give = int(pr.get("windows_gb", 0)) - int(pr.get("windows_min_gb") or 0) - 10
+        win_ok = win_ok and can_give >= 25
+        free_ok = int(pr.get("free_gb", 0)) >= 25
+        self.rb_along.setEnabled(win_ok)
+        self.rb_free.setEnabled(free_ok)
+        if win_ok:
+            self.shrink_sl.setRange(25, max(25, can_give))
+            self.shrink_sl.setValue(min(max(60, 25), can_give))
+        lines = []
+        if not pr:
+            lines.append("Couldn't read this disk's layout. Erasing the whole disk is still possible.")
+        else:
+            if pr.get("windows"):
+                lines.append(f"Windows found ({pr['windows_gb']} GB partition"
+                             + (f", at least {pr['windows_min_gb']} GB in use)." if pr.get("windows_min_gb") else ")."))
+            if pr.get("bitlocker"):
+                lines.append("⚠ BitLocker is on. To install alongside Windows, first turn it off in Windows "
+                             "(Settings › Privacy & security › Device encryption).")
+            elif pr.get("resize_problem"):
+                lines.append("⚠ " + pr["resize_problem"])
+            elif pr.get("windows") and can_give < 25:
+                lines.append("⚠ Windows doesn't have 35 GB free to share. Free up space in Windows first.")
+            if pr.get("free_gb"):
+                lines.append(f"{pr['free_gb']} GB of unallocated space.")
+            if win_ok:
+                lines.append("Back up important files first. Shrinking a drive is safe in normal cases, "
+                             "but a power cut during it can lose data.")
+        self.disk_info.setText("\n".join(lines))
+        for rb in ((self.rb_along if win_ok else None), (self.rb_free if free_ok else None), self.rb_erase):
+            if rb is not None:
+                rb.setChecked(True)
+                break
+        self.update_mode_ui()
+
+    def update_shrink_label(self, v):
+        pr = self.probe
+        if pr.get("windows_gb"):
+            self.shrink_val.setText(f"{v} GB  (Windows keeps {pr['windows_gb'] - v} GB)")
+        else:
+            self.shrink_val.setText(f"{v} GB")
+
+    def update_mode_ui(self):
+        along = self.rb_along.isChecked()
+        for w in (self.shrink_lab, self.shrink_sl, self.shrink_val):
+            w.setVisible(along)
+        self.update_shrink_label(self.shrink_sl.value())
+        if hasattr(self, "install_btn"):
+            self.install_btn.setText("Erase disk and install" if self.rb_erase.isChecked() else "Install VortexOS")
+            self.install_btn.setObjectName("danger" if self.rb_erase.isChecked() else "primary")
+            self.install_btn.style().unpolish(self.install_btn)
+            self.install_btn.style().polish(self.install_btn)
+
+    def install_mode(self):
+        if self.rb_along.isChecked():
+            return "alongside"
+        if self.rb_free.isChecked():
+            return "freespace"
+        return "erase"
 
     def suggest_username(self, text):
         if not self.username.isModified():
@@ -1209,10 +1330,19 @@ class SetupWindow(QMainWindow):
         if problems:
             QMessageBox.warning(self, "Check your details", "\n".join(problems))
             return
-        if QMessageBox.warning(
-                self, "Erase disk?",
-                f"Everything on {self.disk.currentText()} will be permanently erased.\n\nInstall VortexOS?",
-                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+        mode = self.install_mode()
+        if mode == "erase":
+            title, msg = "Erase disk?", f"Everything on {self.disk.currentText()} will be permanently erased."
+        elif mode == "alongside":
+            title = "Shrink Windows?"
+            msg = (f"Windows will be shrunk by {self.shrink_sl.value()} GB and VortexOS installed in that space. "
+                   "Windows and your files stay; at startup you choose VortexOS or Windows.\n\n"
+                   "Make sure you have a backup and the computer is plugged in.")
+        else:
+            title = "Install in free space?"
+            msg = "VortexOS will be installed in the unallocated space. Existing partitions are not touched."
+        if QMessageBox.warning(self, title, msg + "\n\nInstall VortexOS?",
+                               QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
             return
         if self.carry.isChecked():
             self.collect_appearance()
@@ -1221,7 +1351,9 @@ class SetupWindow(QMainWindow):
         args = [INSTALLER, "--disk", disk, "--user", user, "--fullname", self.fullname.text().strip() or user,
                 "--hostname", self.hostname.text().strip(), "--timezone", self.tz.currentText().strip(),
                 "--locale", self.locale.currentText().strip(), "--keymap", self.keymap.currentText().strip(),
-                "--fs", self.fs.currentData()]
+                "--fs", self.fs.currentData(), "--mode", mode]
+        if mode == "alongside":
+            args += ["--shrink-gb", str(self.shrink_sl.value())]
         if self.carry.isChecked():
             args += ["--copy-config-from", str(HOME)]
         dlg = TaskDialog(self, "Installing VortexOS", [("pkexec", args, self.pw1.text() + "\n")])

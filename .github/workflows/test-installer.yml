@@ -1,0 +1,121 @@
+name: Test installer partitioning
+
+# Runs the real vortex-install partitioning code against fake disks that look
+# like Windows PCs, and checks Windows' files survive.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - profile/airootfs/usr/local/bin/vortex-install
+      - .github/workflows/test-installer.yml
+
+jobs:
+  partitioning:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install disk tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ntfs-3g fdisk parted dosfstools
+
+      - name: Helpers
+        run: |
+          cat > /tmp/lib.sh <<'EOF'
+          set -euo pipefail
+          INST="$GITHUB_WORKSPACE/profile/airootfs/usr/local/bin/vortex-install"
+          newdisk() {   # newdisk <size> -> prints loop device
+            local img; img=$(mktemp /tmp/disk.XXXX.img)
+            truncate -s "$1" "$img"
+            sudo losetup -fP --show "$img"
+          }
+          fill_windows() {  # put files on the NTFS partition; prints checksum
+            local p=$1 m; m=$(mktemp -d)
+            sudo mount -t ntfs3 "$p" "$m" 2>/dev/null || sudo ntfs-3g "$p" "$m"
+            sudo mkdir -p "$m/Windows/System32" "$m/Users/Alex/Documents"
+            sudo dd if=/dev/urandom of="$m/Users/Alex/Documents/big.bin" bs=1M count=3000 status=none
+            echo "hello from windows" | sudo tee "$m/Users/Alex/Documents/note.txt" >/dev/null
+            sudo sh -c "cd '$m' && find . -type f -exec sha256sum {} + | sort" > /tmp/before.sha
+            sudo umount "$m"
+          }
+          check_windows() {
+            local p=$1 m; m=$(mktemp -d)
+            sudo ntfsfix -n "$p"
+            sudo ntfs-3g -o ro "$p" "$m"
+            sudo sh -c "cd '$m' && find . -type f -exec sha256sum {} + | sort" > /tmp/after.sha
+            sudo umount "$m"
+            diff /tmp/before.sha /tmp/after.sha && echo "✓ Windows files intact"
+          }
+          EOF
+
+      - name: "UEFI: install alongside Windows (shrink C: by 30 GB)"
+        run: |
+          source /tmp/lib.sh
+          D=$(newdisk 80G)
+          printf 'label: gpt\nsize=100MiB, type=uefi\nsize=16MiB, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE\ntype=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n' | sudo sfdisk "$D"
+          sudo partprobe "$D"; sleep 1
+          sudo mkfs.fat -F32 "${D}p1" >/dev/null
+          sudo mkfs.ntfs -Q -L Windows "${D}p3" >/dev/null
+          m=$(mktemp -d); sudo mount "${D}p1" "$m"; sudo mkdir -p "$m/EFI/Microsoft/Boot"; echo x | sudo tee "$m/EFI/Microsoft/Boot/bootmgfw.efi" >/dev/null; sudo umount "$m"
+          fill_windows "${D}p3"
+          echo "--- probe"; sudo VORTEX_FORCE_UEFI=1 bash "$INST" --probe --disk "$D" | tee /tmp/probe.json
+          python3 -c "import json;d=json.load(open('/tmp/probe.json'));assert d['windows'].endswith('p3') and d['windows_min_gb'] and d['esp'].endswith('p1'),d"
+          echo "--- install"
+          OUT=$(sudo VORTEX_FORCE_UEFI=1 bash "$INST" --partition-only --disk "$D" --mode alongside --shrink-gb 30 </dev/null | tee /dev/stderr | tail -n1)
+          echo "$OUT" | grep -q "ESP=${D}p1 NEW_ESP=0 BOOTLOADER=grub" || { echo "✗ unexpected: $OUT"; exit 1; }
+          ROOT=$(echo "$OUT" | sed -E 's/.*ROOT=([^ ]+).*/\1/')
+          sz=$(( $(sudo blockdev --getsize64 "$ROOT") / 1073741824 )); echo "root size: ${sz} GB"; (( sz >= 29 ))
+          win=$(( $(sudo blockdev --getsize64 "${D}p3") / 1073741824 )); echo "windows now: ${win} GB"; (( win <= 50 ))
+          sudo sfdisk -l "$D"
+          check_windows "${D}p3"
+
+      - name: "UEFI: use free space on a disk without an EFI partition"
+        run: |
+          source /tmp/lib.sh
+          D=$(newdisk 60G)
+          printf 'label: gpt\nsize=20GiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n' | sudo sfdisk "$D"
+          sudo partprobe "$D"; sleep 1
+          sudo mkfs.ntfs -Q -L Data "${D}p1" >/dev/null
+          fill_windows "${D}p1"
+          OUT=$(sudo VORTEX_FORCE_UEFI=1 bash "$INST" --partition-only --disk "$D" --mode freespace </dev/null | tail -n1)
+          echo "$OUT"
+          echo "$OUT" | grep -q "NEW_ESP=1 BOOTLOADER=grub" || { echo "✗ expected a new EFI partition"; exit 1; }
+          sudo sfdisk -l "$D"
+          check_windows "${D}p1"
+
+      - name: "BIOS: use free space on an MBR Windows disk"
+        run: |
+          source /tmp/lib.sh
+          D=$(newdisk 60G)
+          printf 'label: dos\nsize=500MiB, type=7, bootable\nsize=25GiB, type=7\n' | sudo sfdisk "$D"
+          sudo partprobe "$D"; sleep 1
+          sudo mkfs.ntfs -Q -L Reserved "${D}p1" >/dev/null
+          sudo mkfs.ntfs -Q -L Windows "${D}p2" >/dev/null
+          fill_windows "${D}p2"
+          OUT=$(sudo VORTEX_FORCE_UEFI=0 bash "$INST" --partition-only --disk "$D" --mode freespace </dev/null | tail -n1)
+          echo "$OUT"
+          echo "$OUT" | grep -q "ROOT=${D}p3 ESP= NEW_ESP=0 BOOTLOADER=grub" || { echo "✗ unexpected: $OUT"; exit 1; }
+          sudo sfdisk -l "$D"
+          check_windows "${D}p2"
+
+      - name: "Refuses to shrink more than Windows can give"
+        run: |
+          source /tmp/lib.sh
+          D=$(newdisk 40G)
+          printf 'label: gpt\nsize=100MiB, type=uefi\ntype=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n' | sudo sfdisk "$D"
+          sudo partprobe "$D"; sleep 1
+          sudo mkfs.fat -F32 "${D}p1" >/dev/null; sudo mkfs.ntfs -Q "${D}p2" >/dev/null
+          fill_windows "${D}p2"
+          if sudo VORTEX_FORCE_UEFI=1 bash "$INST" --partition-only --disk "$D" --mode alongside --shrink-gb 35 </dev/null; then
+            echo "✗ should have refused"; exit 1
+          fi
+          echo "✓ refused as expected"
+          check_windows "${D}p2"
+
+      - name: "UEFI: erase whole disk"
+        run: |
+          source /tmp/lib.sh
+          D=$(newdisk 40G)
+          OUT=$(sudo VORTEX_FORCE_UEFI=1 bash "$INST" --partition-only --disk "$D" --mode erase </dev/null | tail -n1)
+          echo "$OUT"
+          echo "$OUT" | grep -q "ROOT=${D}p2 ESP=${D}p1 NEW_ESP=1 BOOTLOADER=systemd-boot"

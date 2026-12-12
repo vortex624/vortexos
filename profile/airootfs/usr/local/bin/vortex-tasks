@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # VortexOS task runner used by Vortex Setup. Each task can also be run by hand.
-#   root tasks:  multilib flathub windows android android-gapps libreoffice
-#                onlyoffice browser update
+#   root tasks:  multilib flathub windows windows-engine android android-gapps
+#                libreoffice onlyoffice browser update
 #   user tasks:  ms365 container-ubuntu container-fedora container-arch
 #                container-debian aur
 set -Eeuo pipefail
@@ -82,6 +82,29 @@ case "$TASK" in
         say "Installing Bottles (manages Windows app environments)"
         flatpak install --system -y --noninteractive flathub com.usebottles.bottles
         say "Done. Double-click any .exe, or open Bottles to install Windows programs." ;;
+
+    windows-engine)
+        need_root
+        say "Setting up the Windows Engine (WinBoat: a real Windows in a container)"
+        if [[ ! -e /dev/kvm ]]; then
+            echo "Virtualization is turned off. Restart, open your BIOS/UEFI settings and enable" >&2
+            echo "Intel VT-x / AMD-V (sometimes called SVM), then run this again." >&2
+            exit 1
+        fi
+        mem=$(awk '/MemTotal/{print int($2/1048576)}' /proc/meminfo)
+        (( mem >= 6 )) || echo "Note: this PC has ${mem} GB RAM. The Windows Engine works best with 8 GB or more."
+        pac docker docker-compose freerdp
+        if ! command -v winboat >/dev/null; then
+            echo "WinBoat isn't installed. Install the AUR helper from Vortex Setup, then run: yay -S winboat-bin" >&2
+            exit 1
+        fi
+        systemctl enable --now docker.service
+        target="${SUDO_USER:-}"
+        [[ -z "$target" && -n "${PKEXEC_UID:-}" ]] && target=$(id -nu "$PKEXEC_UID")
+        if [[ -n "$target" ]]; then usermod -aG docker "$target"; say "Added $target to the docker group"; fi
+        say "Done. Log out and back in once, then open WinBoat: it downloads Windows from Microsoft"
+        say "and installs it (about 30 minutes, 32 GB of disk). After that, Windows apps you install"
+        say "in WinBoat open as normal windows on this desktop. You need a Windows licence to activate." ;;
 
     android)        need_root; android_setup VANILLA ;;
     android-gapps)  need_root; android_setup GAPPS ;;
