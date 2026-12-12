@@ -10,7 +10,8 @@ manager for heavy customization, and includes a graphical installer.
 | Desktop | KDE Plasma 6 on Wayland. No top bar: one floating liquid-glass dock holds the menu, a Launchpad-style app grid, apps, tray and clock. Traffic-light window buttons |
 | Liquid Glass | Real refraction (the background bends at glass edges) via the kwin-effects-glass KWin effect, plus blur and translucency on the dock, menus, title bars and app windows |
 | Look | Dark mode is black + purple; light mode is white + purple, each with a matching purple-swirl wallpaper |
-| Windows apps | Wine (preinstalled), plus Bottles with one click |
+| Windows apps | Wine (preinstalled) for most `.exe`/`.msi` programs, plus Bottles with one click |
+| Windows Engine | For heavy apps Wine can't run: WinBoat runs a real, hidden Windows in the background and its apps open as normal windows (needs virtualization on, 8 GB RAM recommended, a Windows licence) |
 | Android apps | Waydroid, one click (with or without Google Play); each app gets its own window |
 | Linux apps | Native packages, Flathub, the AUR (yay), and Distrobox containers (Ubuntu, Fedora, Debian, Arch) |
 | Office | Microsoft 365 web apps (Word, Excel, PowerPoint, Outlook, OneNote, Teams) as standalone apps, ONLYOFFICE, or LibreOffice |
@@ -49,9 +50,19 @@ You'll get **`vortexos-…-x86_64.iso`**. That file is the OS.
 3. Choose the USB stick. You're now in the **live** VortexOS. Nothing is installed yet, so you can look around freely.
 
 ### Install it permanently
-In the live system, double-click **Install VortexOS** on the desktop. Pick a disk, then enter your name and password.
-⚠️ **The whole chosen disk is erased**, so back up first or use a spare disk. Installing takes 10–20 minutes.
-Afterwards, remove the USB stick and restart.
+In the live system, double-click **Install VortexOS** on the desktop, pick a disk, and choose how to install:
+
+- **Alongside Windows (dual-boot):** VortexOS shrinks drive C: by the amount you choose and installs in that space.
+  Windows and your files stay, and a menu at startup lets you pick **VortexOS** or **Windows**.
+  Do these in Windows first:
+  1. **Back up** anything important.
+  2. **Turn off BitLocker / Device encryption** (Settings → Privacy & security → Device encryption).
+  3. **Turn off Fast Startup** (Control Panel → Power Options → *Choose what the power buttons do*), then **Shut down** fully.
+  4. Make sure C: has at least **35 GB free**.
+- **Use free space:** for a disk that already has unallocated space. Nothing existing is touched.
+- **Erase disk:** ⚠️ wipes the whole disk.
+
+Installing takes 10–20 minutes. Afterwards, remove the USB stick and restart.
 
 **Recommended PC:** 64-bit Intel/AMD CPU, 4 GB RAM (8 GB for Android apps), 30 GB disk.
 Android apps need Intel or AMD graphics (not NVIDIA).
@@ -127,7 +138,7 @@ build-docker.sh             same, inside an Arch container
 .github/workflows/          GitHub Actions ISO build
 profile/packages.x86_64     packages added to the ISO (must exist in Arch repos)
 profile/packages.optional   packages added only if found (Wine, Waydroid, Kvantum, ...)
-profile/airootfs/           files copied into the OS
+profile/airootfs/           files copied into the OS (installer is tested on fake Windows disks by .github/workflows/test-installer.yml)
   usr/lib/vortexos/setup/vortex_setup.py   Vortex Setup (PySide6)
   usr/local/bin/vortex-install             offline disk installer (UEFI: systemd-boot, BIOS: GRUB; Btrfs or ext4)
   usr/local/bin/vortex-tasks               installs app layers / Office (used by Vortex Setup)
